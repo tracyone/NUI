@@ -386,10 +386,17 @@ class VideoFullscreenActivity : Activity(), android.view.TextureView.SurfaceText
         if (mw <= 0 || mh <= 0) return
         val videoRatio = mw.toFloat() / mh
         val viewRatio = vw.toFloat() / vh
+        // fitCenter：等比缩放完整显示，不足方向留黑边（与悬浮态 VideoHost 一致）。
+        // 车机超宽屏（如 1920×720）下 centerCrop 会放大裁剪掉上下/左右画面，改为 fit 完整可见。
         val sx: Float
         val sy: Float
-        if (videoRatio > viewRatio) { sx = videoRatio / viewRatio; sy = 1f }
-        else { sx = 1f; sy = viewRatio / videoRatio }
+        if (videoRatio > viewRatio) {
+            // 视频比窗口更宽：宽贴满，高等比缩小（上下留黑边）
+            sx = 1f; sy = viewRatio / videoRatio
+        } else {
+            // 视频比窗口更高：高贴满，宽等比缩小（左右留黑边）
+            sx = videoRatio / viewRatio; sy = 1f
+        }
         val scaledW = vw * sx
         val scaledH = vh * sy
         val dx = (vw - scaledW) / 2f
