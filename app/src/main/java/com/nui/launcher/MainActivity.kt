@@ -2661,6 +2661,7 @@ class MainActivity : AppCompatActivity() {
             desktopRightPanelContent?.visibility = View.VISIBLE
             if (::musicHost.isInitialized) {
                 musicHost.uiSuspended = false
+                musicHost.resumeAfterVideo()
                 musicHost.refresh()
             }
             // 视频窗口已消失：重新武装闲置自动进负一屏计时
@@ -2695,7 +2696,10 @@ class MainActivity : AppCompatActivity() {
         }
         // 若之前视频在画中画小窗（切离桌面页播放中又选了新视频），先退出小窗回到桌面
         if (videoPipActive) exitVideoPip()
-        if (::musicHost.isInitialized) musicHost.uiSuspended = true
+        if (::musicHost.isInitialized) {
+            musicHost.uiSuspended = true
+            musicHost.pauseForVideo()
+        }
         desktopRightPanelContent?.visibility = View.GONE
         desktopVideoOverlay?.visibility = View.VISIBLE
         if (::videoHost.isInitialized) {

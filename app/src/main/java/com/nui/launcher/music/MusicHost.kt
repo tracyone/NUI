@@ -88,6 +88,9 @@ class MusicHost(
     /** 由 NUI 播报触发的暂停；只有这种情况才在播报结束后自动恢复 */
     @Volatile private var ttsPausedMusic = false
 
+    /** 由视频播放触发的暂停；只有这种情况才在关闭视频后自动恢复 */
+    @Volatile private var videoPausedMusic = false
+
     /**
      * UI 挂起：视频播放器（复用音乐窗口）激活期间置 true，此时 renderPlaying/renderEmpty
      * 不再覆盖容器内容，避免音乐会话变化把正在播放的视频顶掉。视频关闭后置 false 并 refresh。
@@ -114,6 +117,30 @@ class MusicHost(
         cancelAllAuto()
         runCatching { currentController?.transportControls?.play() }
         Log.i(TAG, "播报结束：恢复音乐")
+    }
+
+    /**
+     * 播放视频时暂停音乐：仅当音乐正在播放才暂停，并记录，关闭视频后由 [resumeAfterVideo] 恢复。
+     * 与 [pauseForTts] 同路径（userPause + transportControls.pause），避免 maybeAutoResume 自动救活。
+     */
+    fun pauseForVideo() {
+        val c = currentController ?: return
+        val st = c.playbackState ?: return
+        if (st.state != PlaybackState.STATE_PLAYING) return
+        userPause()
+        runCatching { c.transportControls.pause() }
+        videoPausedMusic = true
+        Log.i(TAG, "视频开始：暂停音乐 ${c.packageName}")
+    }
+
+    /** 关闭视频后恢复音乐：仅恢复被视频暂停的音乐，不打扰用户原本就暂停/未在播的状态。 */
+    fun resumeAfterVideo() {
+        if (!videoPausedMusic) return
+        videoPausedMusic = false
+        userPaused = false
+        cancelAllAuto()
+        runCatching { currentController?.transportControls?.play() }
+        Log.i(TAG, "视频结束：恢复音乐")
     }
 
     init {
