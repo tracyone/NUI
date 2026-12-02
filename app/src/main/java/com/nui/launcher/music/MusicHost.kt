@@ -414,6 +414,39 @@ class MusicHost(
     /** 打开绑定的音乐 App 并停留在 App 内（桌面/负一屏音乐卡点击封面/卡片非按钮区：
      *  用户要进 App 选歌/操作，不应被强制拉回桌面）。 */
     fun openApp() = launchPreferredApp(autoReturn = false)
+
+    /**
+     * 桌面启动后自动启动绑定音乐（可配置延迟），启动后自动返回桌面（复用 [launchPreferredApp] 的
+     * 3 秒返回逻辑）并开始播放。仅在用户开启"自动启动音乐"且已绑定音乐 App 时生效，
+     * 全程只触发一次（静态去重）。未绑定音乐 App 时静默跳过，不弹选择框。
+     */
+    fun autoLaunchIfEnabled() {
+        if (autoLaunched) return
+        if (!UiTheme.musicAutoLaunchEnabled(context)) return
+        val pkg = prefs.getString(KEY_APP, null) ?: return
+        autoLaunched = true
+        val delaySec = UiTheme.musicAutoLaunchDelaySec(context)
+        Log.i(TAG, "自动启动音乐 $pkg，延迟 $delaySec 秒")
+        handler.postDelayed({
+            launchPreferredApp(autoReturn = true)
+            // 启动后等 App 冷启动 + MediaSession 就绪，再补一次 play 开始播放；
+            // 车机音乐 App 冷启动慢，双保险：8 秒、12 秒各试一次（已播放则跳过）。
+            handler.postDelayed({ autoPlay() }, AUTO_PLAY_DELAY_MS)
+            handler.postDelayed({ autoPlay() }, AUTO_PLAY_DELAY_MS + 4000L)
+        }, delaySec * 1000L)
+    }
+
+    /** 自动启动后开始播放：绑定 App 会话就绪且未在播放时补一次 play（幂等，重复调用无害）。 */
+    private fun autoPlay() {
+        val c = currentController ?: return
+        val bound = prefs.getString(KEY_APP, null) ?: return
+        if (c.packageName != bound) return
+        if (isPlaying(c.playbackState)) return
+        userPaused = false
+        runCatching { c.transportControls.play() }
+        Log.i(TAG, "自动启动后开始播放 ${c.packageName}")
+    }
+
     fun prev() {
         val c = currentController
         if (c == null) {
@@ -1698,6 +1731,8 @@ class MusicHost(
         var userPaused = false
         /** 用户主动暂停时间戳：全局静态 */
         var lastUserPauseAt = 0L
+        /** 自动启动音乐是否已执行过——静态变量，防止 Activity 重建导致重复启动 */
+        @Volatile private var autoLaunched = false
         /**
          * 进程内唯一的悬浮歌词窗口。
          * 多个 MainActivity 实例（不同 task 同时存活）会各建一个 MusicHost，若各挂一个窗就会出现
@@ -1707,6 +1742,8 @@ class MusicHost(
         private const val TAG = "MusicHost"
         private const val PREFS = "nui_music"
         private const val KEY_APP = "music_app"
+        /** 自动启动音乐后，等 App 冷启动 + MediaSession 就绪再开始播放的延迟 */
+        private const val AUTO_PLAY_DELAY_MS = 8000L
         private const val KEY_LYRIC_BG_ALPHA = "lyric_bg_alpha"
         private const val KEY_STYLE = "music_style"
         private const val KEY_FLOAT = "music_float"

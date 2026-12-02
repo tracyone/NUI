@@ -55,6 +55,7 @@ class SettingsDialog(context: Context) : Dialog(context) {
     private lateinit var panelAbout: View
     private lateinit var edMapLaunch: EditText
     private lateinit var edMapReturn: EditText
+    private lateinit var edMusicLaunch: EditText
     private lateinit var tvMapAppValue: TextView
     private lateinit var checkSystem: TextView
     private lateinit var checkDark: TextView
@@ -173,6 +174,7 @@ class SettingsDialog(context: Context) : Dialog(context) {
         panelAbout = findViewById(R.id.panelAbout)
         edMapLaunch = findViewById(R.id.edMapLaunch)
         edMapReturn = findViewById(R.id.edMapReturn)
+        edMusicLaunch = findViewById(R.id.edMusicLaunch)
         tvMapAppValue = findViewById(R.id.tvMapAppValue)
         findViewById<View>(R.id.optRestart).setOnClickListener { restartDesktop() }
         // 左侧菜单可滚动时底部渐隐提示（DPI 大时"应用/关于"在屏外，提示用户下滑）
@@ -240,6 +242,8 @@ class SettingsDialog(context: Context) : Dialog(context) {
         edMapLaunch.setOnFocusChangeListener { _, hasFocus -> if (!hasFocus) saveMapConfig() }
         edMapReturn.setOnEditorActionListener { _, _, _ -> saveMapConfig(); true }
         edMapReturn.setOnFocusChangeListener { _, hasFocus -> if (!hasFocus) saveMapConfig() }
+        edMusicLaunch.setOnEditorActionListener { _, _, _ -> saveMusicConfig(); true }
+        edMusicLaunch.setOnFocusChangeListener { _, hasFocus -> if (!hasFocus) saveMusicConfig() }
 
         findViewById<View>(R.id.optSystem).setOnClickListener {
             UiTheme.setMode(context, UiTheme.Mode.SYSTEM)
@@ -437,6 +441,12 @@ class SettingsDialog(context: Context) : Dialog(context) {
             onMusicFloatChanged?.invoke()   // 复用同一个"音乐浮窗/歌词刷新"回调
         }
         renderDesktopLyric()
+        // 启动桌面后自动启动音乐：开关 + 延迟秒数
+        findViewById<View>(R.id.optMusicAutoLaunch).setOnClickListener {
+            UiTheme.setMusicAutoLaunchEnabled(context, !UiTheme.musicAutoLaunchEnabled(context))
+            renderMusicAutoLaunch()
+        }
+        renderMusicAutoLaunch()
         render()
     }
 
@@ -652,6 +662,12 @@ class SettingsDialog(context: Context) : Dialog(context) {
         if (ret != null) UiTheme.setMapReturnDelaySec(context, ret)
     }
 
+    /** 保存输入框中的音乐自动启动延迟配置 */
+    private fun saveMusicConfig() {
+        val sec = edMusicLaunch.text.toString().toIntOrNull()
+        if (sec != null) UiTheme.setMusicAutoLaunchDelaySec(context, sec)
+    }
+
     /**
      * 设置面板的窗口几何与圆角跟随 Dock 形态（外观设置里的"悬浮 / 贴边"）：
      * - 悬浮：面板四边各留 8dp（与 dock 栏的上/下边距一致），24dp 圆角；
@@ -724,6 +740,10 @@ class SettingsDialog(context: Context) : Dialog(context) {
         findViewById<TextView>(R.id.checkDesktopLyric).setTextColor(p.accent)
         findViewById<TextView>(R.id.desktopLyricHint).setTextColor(p.value)
         findViewById<TextView>(R.id.musicFloatHint).setTextColor(p.value)
+        findViewById<TextView>(R.id.tvOptMusicAutoLaunch).setTextColor(p.label)
+        findViewById<TextView>(R.id.checkMusicAutoLaunch).setTextColor(p.accent)
+        findViewById<TextView>(R.id.tvMusicLaunchDelay).setTextColor(p.label)
+        findViewById<TextView>(R.id.musicAutoLaunchHint).setTextColor(p.value)
         tvOptSystem.setTextColor(p.label)
         tvOptDark.setTextColor(p.label)
         tvOptLight.setTextColor(p.label)
@@ -759,6 +779,8 @@ class SettingsDialog(context: Context) : Dialog(context) {
         }
         edMapLaunch.background = editBg
         edMapReturn.background = editBg
+        edMusicLaunch.setTextColor(p.label)
+        edMusicLaunch.background = editBg
         // 关于
         findViewById<TextView>(R.id.groupTitleAbout).setTextColor(p.value)
         findViewById<View>(R.id.dividerAbout).setBackgroundColor(p.divider)
@@ -862,6 +884,13 @@ class SettingsDialog(context: Context) : Dialog(context) {
     private fun renderDesktopLyric() {
         findViewById<View>(R.id.checkDesktopLyric).visibility =
             if (MusicHost.desktopLyricEnabled(context)) View.VISIBLE else View.GONE
+    }
+
+    /** 自动启动音乐开关状态 + 延迟输入框 */
+    private fun renderMusicAutoLaunch() {
+        findViewById<View>(R.id.checkMusicAutoLaunch).visibility =
+            if (UiTheme.musicAutoLaunchEnabled(context)) View.VISIBLE else View.GONE
+        edMusicLaunch.setText(UiTheme.musicAutoLaunchDelaySec(context).toString())
     }
 
     /** 男声能力检测：系统 TTS 无男声音色时置灰不可点；若当前已选男声则回退女声（不播报）。

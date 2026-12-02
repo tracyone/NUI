@@ -20,6 +20,8 @@ object UiTheme {
     private const val KEY_SHOW_STATUS_BAR = "show_status_bar"
     private const val KEY_MAP_LAUNCH_DELAY_SEC = "map_launch_delay_sec"
     private const val KEY_MAP_RETURN_DELAY_SEC = "map_return_delay_sec"
+    private const val KEY_MUSIC_AUTO_LAUNCH = "music_auto_launch"
+    private const val KEY_MUSIC_AUTO_LAUNCH_DELAY_SEC = "music_auto_launch_delay_sec"
     private const val KEY_UI_DPI = "ui_dpi"
     private const val KEY_AUTO_MINUS = "auto_minus"
     private const val KEY_AUTO_MINUS_MINUTES = "auto_minus_minutes" // 旧：分钟存储（兼容读取迁移）
@@ -143,6 +145,24 @@ object UiTheme {
     fun setMapReturnDelaySec(ctx: Context, sec: Int) {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().putInt(KEY_MAP_RETURN_DELAY_SEC, sec.coerceIn(1, 60)).apply()
+    }
+
+    /** 桌面启动后是否自动启动绑定音乐 App（默认开启） */
+    fun musicAutoLaunchEnabled(ctx: Context): Boolean =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_MUSIC_AUTO_LAUNCH, true)
+
+    fun setMusicAutoLaunchEnabled(ctx: Context, enabled: Boolean) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_MUSIC_AUTO_LAUNCH, enabled).apply()
+    }
+
+    /** 桌面启动后第几秒自动启动绑定音乐 App；默认 40 秒 */
+    fun musicAutoLaunchDelaySec(ctx: Context): Int =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_MUSIC_AUTO_LAUNCH_DELAY_SEC, 40)
+
+    fun setMusicAutoLaunchDelaySec(ctx: Context, sec: Int) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putInt(KEY_MUSIC_AUTO_LAUNCH_DELAY_SEC, sec.coerceIn(0, 120)).apply()
     }
 
     /** 默认 Dock 图标大小（dp），renderDock 按 [dockIconScale] 缩放 */

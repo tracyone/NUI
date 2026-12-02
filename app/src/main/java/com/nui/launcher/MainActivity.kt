@@ -2622,6 +2622,8 @@ class MainActivity : AppCompatActivity() {
         }
         // 负一屏横条歌词：当前行（下一行并入）
         musicHost.start()
+        // 桌面启动后按配置自动启动绑定音乐并返回桌面（静态标记去重，Activity 重建不重复）
+        musicHost.autoLaunchIfEnabled()
     }
 
     /**

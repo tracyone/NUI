@@ -57,6 +57,7 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var panelAbout: View
     private lateinit var edMapLaunch: EditText
     private lateinit var edMapReturn: EditText
+    private lateinit var edMusicLaunch: EditText
     private lateinit var checkSystem: TextView
     private lateinit var checkDark: TextView
     private lateinit var checkLight: TextView
@@ -136,6 +137,7 @@ class SettingsActivity : AppCompatActivity() {
         panelAbout = findViewById(R.id.panelAbout)
         edMapLaunch = findViewById(R.id.edMapLaunch)
         edMapReturn = findViewById(R.id.edMapReturn)
+        edMusicLaunch = findViewById(R.id.edMusicLaunch)
         findViewById<View>(R.id.optRestart).setOnClickListener { restartDesktop() }
         // 左侧菜单可滚动时底部渐隐提示（DPI 大时"应用/关于"在屏外，提示用户下滑）
         findViewById<android.widget.ScrollView>(R.id.leftMenuScroll).setOnScrollChangeListener { _, _, _, _, _ ->
@@ -200,6 +202,9 @@ class SettingsActivity : AppCompatActivity() {
         edMapLaunch.setOnFocusChangeListener { _, hasFocus -> if (!hasFocus) saveMapConfig() }
         edMapReturn.setOnEditorActionListener { _, _, _ -> saveMapConfig(); true }
         edMapReturn.setOnFocusChangeListener { _, hasFocus -> if (!hasFocus) saveMapConfig() }
+        // 音乐：自动启动延迟配置，输入即时保存
+        edMusicLaunch.setOnEditorActionListener { _, _, _ -> saveMusicConfig(); true }
+        edMusicLaunch.setOnFocusChangeListener { _, hasFocus -> if (!hasFocus) saveMusicConfig() }
 
         // 外观：跟随系统 / 深色 / 浅色（切换后立即整页刷新配色）
         findViewById<View>(R.id.optSystem).setOnClickListener {
@@ -358,12 +363,25 @@ class SettingsActivity : AppCompatActivity() {
             renderDesktopLyric()
         }
         renderDesktopLyric()
+        // 启动桌面后自动启动音乐：开关 + 延迟秒数
+        findViewById<View>(R.id.optMusicAutoLaunch).setOnClickListener {
+            UiTheme.setMusicAutoLaunchEnabled(this, !UiTheme.musicAutoLaunchEnabled(this))
+            renderMusicAutoLaunch()
+        }
+        renderMusicAutoLaunch()
     }
 
     /** 显示桌面歌词开关状态（勾选框） */
     private fun renderDesktopLyric() {
         findViewById<View>(R.id.checkDesktopLyric).visibility =
             if (MusicHost.desktopLyricEnabled(this)) View.VISIBLE else View.GONE
+    }
+
+    /** 自动启动音乐开关状态 + 延迟输入框 */
+    private fun renderMusicAutoLaunch() {
+        findViewById<View>(R.id.checkMusicAutoLaunch).visibility =
+            if (UiTheme.musicAutoLaunchEnabled(this)) View.VISIBLE else View.GONE
+        edMusicLaunch.setText(UiTheme.musicAutoLaunchDelaySec(this).toString())
     }
 
     /** 切换分类：0=音乐，1=方向盘，2=外观 */
@@ -488,6 +506,12 @@ class SettingsActivity : AppCompatActivity() {
         if (ret != null) UiTheme.setMapReturnDelaySec(this, ret)
     }
 
+    /** 保存输入框中的音乐自动启动延迟配置 */
+    private fun saveMusicConfig() {
+        val sec = edMusicLaunch.text.toString().toIntOrNull()
+        if (sec != null) UiTheme.setMusicAutoLaunchDelaySec(this, sec)
+    }
+
     /** 设置页跟随深浅模式：整页配色动态应用（系统切深浅时自动跟随） */
     private fun applySettingsTheme() = applySettingsTheme(UiTheme.isDark(this))
 
@@ -517,6 +541,10 @@ class SettingsActivity : AppCompatActivity() {
         findViewById<TextView>(R.id.tvOptDesktopLyric).setTextColor(p.label)
         findViewById<TextView>(R.id.checkDesktopLyric).setTextColor(p.accent)
         findViewById<TextView>(R.id.desktopLyricHint).setTextColor(p.value)
+        findViewById<TextView>(R.id.tvOptMusicAutoLaunch).setTextColor(p.label)
+        findViewById<TextView>(R.id.checkMusicAutoLaunch).setTextColor(p.accent)
+        findViewById<TextView>(R.id.tvMusicLaunchDelay).setTextColor(p.label)
+        findViewById<TextView>(R.id.musicAutoLaunchHint).setTextColor(p.value)
         tvLyricTitle.setTextColor(p.label)
         tvOptSystem.setTextColor(p.label)
         tvOptDark.setTextColor(p.label)
@@ -557,6 +585,8 @@ class SettingsActivity : AppCompatActivity() {
         }
         edMapLaunch.background = editBg
         edMapReturn.background = editBg
+        edMusicLaunch.setTextColor(p.label)
+        edMusicLaunch.background = editBg
         // 关于
         findViewById<TextView>(R.id.groupTitleAbout).setTextColor(p.value)
         findViewById<View>(R.id.dividerAbout).setBackgroundColor(p.divider)
