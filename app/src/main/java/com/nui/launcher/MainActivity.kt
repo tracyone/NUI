@@ -1206,6 +1206,11 @@ class MainActivity : AppCompatActivity() {
      *  抬手即恢复。视频窗口很小且贴着右边缘，不拦的话横向拖动进度条会误触发翻页。 */
     private var videoTouchDown = false
 
+    /** 双指水平滑动互换（地图/音乐栏）：桌面页两指一起水平滑超过阈值触发，与底部横条等效 */
+    private var swapTwoFingerActive = false
+    private var swapTwoFingerTriggered = false
+    private var swapTwoFingerStartX = 0f
+
     /** 触摸点是否落在可见的视频悬浮窗内。 */
     private fun inVideoOverlayTouch(x: Float, y: Float): Boolean {
         if (!(::videoHost.isInitialized && videoHost.isActive())) return false
@@ -1213,6 +1218,17 @@ class MainActivity : AppCompatActivity() {
         if (ov.visibility != View.VISIBLE || !ov.isShown) return false
         val r = android.graphics.Rect()
         if (!ov.getGlobalVisibleRect(r)) return false
+        return r.contains(x.toInt(), y.toInt())
+    }
+
+    /** 触摸点是否落在可见的音乐面板（右栏）内。
+     *  双指互换只在音乐区域触发：地图本身支持双指缩放，若放行地图区域的双指横滑，
+     *  会与地图缩放手势冲突（用户捏合缩放地图时被误判成左右互换）。 */
+    private fun inMusicPanelTouch(x: Float, y: Float): Boolean {
+        val rp = desktopRightPanel ?: return false
+        if (rp.visibility != View.VISIBLE) return false
+        val r = android.graphics.Rect()
+        if (!rp.getGlobalVisibleRect(r)) return false
         return r.contains(x.toInt(), y.toInt())
     }
 
@@ -1229,6 +1245,22 @@ class MainActivity : AppCompatActivity() {
                 // 视频窗口内的手势（拖进度条/点按钮）不允许翻页
                 videoTouchDown = inVideoOverlayTouch(ev.rawX, ev.rawY)
                 if (videoTouchDown) binding.viewPager.isUserInputEnabled = false
+                swapTwoFingerActive = false
+                swapTwoFingerTriggered = false
+            }
+            android.view.MotionEvent.ACTION_POINTER_DOWN -> {
+                // 第二指按下：桌面页、非视频窗口、非边缘手势，且两指中心落在音乐面板（右栏）内
+                // 才进入双指互换检测。地图区域的双指留给地图自身缩放，不在这里接管。
+                if (ev.pointerCount >= 2 && binding.viewPager.currentItem == 1 &&
+                    !videoTouchDown && !edgeTriggered && ::mapHost.isInitialized) {
+                    val centerX = (ev.getX(0) + ev.getX(1)) / 2f
+                    val centerY = (ev.getY(0) + ev.getY(1)) / 2f
+                    if (inMusicPanelTouch(centerX, centerY)) {
+                        swapTwoFingerActive = true
+                        swapTwoFingerTriggered = false
+                        swapTwoFingerStartX = centerX
+                    }
+                }
             }
             android.view.MotionEvent.ACTION_MOVE -> {
                 // 用户持续滑动（浏览应用列表/拖动等）也属活动，限流重置闲置计时
@@ -1236,6 +1268,18 @@ class MainActivity : AppCompatActivity() {
                 if (now - lastActiveResetMs > 2_000L) {
                     lastActiveResetMs = now
                     onUserActive()
+                }
+                // 双指水平滑动：两指中心位移超过阈值 → 地图与音乐栏左右互换（与底部横条等效）
+                if (swapTwoFingerActive && ev.pointerCount >= 2) {
+                    if (!swapTwoFingerTriggered) {
+                        val centerX = (ev.getX(0) + ev.getX(1)) / 2f
+                        if (Math.abs(centerX - swapTwoFingerStartX) > dpSwap(SWAP_HANDLE_TRIGGER_DP)) {
+                            swapTwoFingerTriggered = true
+                            mapHost.swapped = !mapHost.swapped
+                        }
+                    }
+                    // 双指手势由本层接管，不再下发给子 View / ViewPager
+                    return true
                 }
                 if (!edgeTriggered && !videoTouchDown && binding.viewPager.currentItem == 1) {
                     val dx = ev.rawX - edgeDownX
@@ -1256,12 +1300,21 @@ class MainActivity : AppCompatActivity() {
                 }
                 if (edgeTriggered) return true
             }
+            android.view.MotionEvent.ACTION_POINTER_UP -> {
+                // 一根手指抬起：结束双指互换手势
+                if (swapTwoFingerActive) {
+                    swapTwoFingerActive = false
+                    swapTwoFingerTriggered = false
+                }
+            }
             android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
                 if (videoTouchDown) {
                     videoTouchDown = false
                     binding.viewPager.isUserInputEnabled = true
                 }
                 if (edgeTriggered) { edgeTriggered = false; return true }
+                swapTwoFingerActive = false
+                swapTwoFingerTriggered = false
             }
         }
         return super.dispatchTouchEvent(ev)

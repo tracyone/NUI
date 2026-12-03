@@ -1,6 +1,7 @@
 package com.nui.launcher.video
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.graphics.Matrix
 import android.media.AudioAttributes
@@ -164,6 +165,8 @@ class VideoHost(
         if (idx >= 0) currentIndex = idx
         resumePosMs = savedPosition(file.absolutePath)
         wantPlaying = true
+        // 记录最近播放时间（文件浏览器"最近播放"列表按此排序）
+        prefs.edit().putLong(PREF_RECENT + file.absolutePath, System.currentTimeMillis()).apply()
         startPlay()
     }
 
@@ -602,6 +605,8 @@ class VideoHost(
 
         /** 续播进度存储键前缀（prefs 名为 nui_video，后接文件绝对路径） */
         private const val PREF_POS = "pos:"
+        /** 最近播放时间戳存储键前缀（prefs 名为 nui_video，后接文件绝对路径，值为 epoch ms） */
+        private const val PREF_RECENT = "recent:"
         /** 小于该值不记忆（刚开播就关掉没意义） */
         private const val MIN_RESUME_MS = 3_000
         /** 距结尾小于该值视为看完，下次从头播 */
@@ -646,6 +651,20 @@ class VideoHost(
                     ?.sortedBy { it.name.lowercase() }
                     ?: emptyList()
             }.getOrDefault(emptyList())
+        }
+
+        /** 最近播放过的视频（按时间倒序，过滤掉已被删除的文件）。 */
+        fun recentVideos(context: Context): List<File> {
+            val prefs = context.getSharedPreferences("nui_video", 0)
+            val entries = mutableListOf<Pair<Long, String>>()
+            prefs.all.forEach { (k, v) ->
+                if (k.startsWith(PREF_RECENT) && v is Long) {
+                    entries.add(v to k.removePrefix(PREF_RECENT))
+                }
+            }
+            return entries
+                .sortedByDescending { it.first }
+                .mapNotNull { (_, path) -> File(path).takeIf { it.isFile } }
         }
     }
 }

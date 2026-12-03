@@ -30,6 +30,7 @@ class VideoBrowserActivity : Activity() {
     private var currentDir: File? = null
     private val storages = mutableListOf<File>()
     private var adapter: FileAdapter? = null
+    private var recentAdapter: RecentAdapter? = null
 
     companion object {
         private const val REQ_PERMISSION = 3001
@@ -47,6 +48,21 @@ class VideoBrowserActivity : Activity() {
         } else {
             requestPermission()
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshRecent()
+    }
+
+    /** 刷新右侧"最近播放"列表（回到本页时可能有新播放记录）。 */
+    private fun refreshRecent() {
+        val recents = VideoHost.recentVideos(this)
+        recentAdapter = RecentAdapter(this, recents)
+        binding.videoRecentList.adapter = recentAdapter
+        val empty = recents.isEmpty()
+        binding.videoRecentEmpty.visibility = if (empty) View.VISIBLE else View.GONE
+        binding.videoRecentList.visibility = if (empty) View.GONE else View.VISIBLE
     }
 
     private fun initStorages() {
@@ -242,5 +258,41 @@ class VideoBrowserActivity : Activity() {
         val mb = kb / 1024.0
         if (mb < 1024) return "%.1f MB".format(mb)
         return "%.2f GB".format(mb / 1024.0)
+    }
+
+    // ==================== 右侧「最近播放」列表 ====================
+
+    private inner class RecentAdapter(
+        private val ctx: Context,
+        private val files: List<File>,
+    ) : BaseAdapter() {
+
+        override fun getCount(): Int = files.size
+        override fun getItem(position: Int): Any = files[position]
+        override fun getItemId(position: Int): Long = position.toLong()
+
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+            val view: View
+            val icon: ImageView
+            val name: TextView
+            val meta: TextView
+            if (convertView != null) {
+                view = convertView
+                icon = view.findViewById(R.id.videoFileIcon)
+                name = view.findViewById(R.id.videoFileName)
+                meta = view.findViewById(R.id.videoFileMeta)
+            } else {
+                view = LayoutInflater.from(ctx).inflate(R.layout.item_video_file, parent, false)
+                icon = view.findViewById(R.id.videoFileIcon)
+                name = view.findViewById(R.id.videoFileName)
+                meta = view.findViewById(R.id.videoFileMeta)
+            }
+            val f = files[position]
+            icon.setImageResource(R.drawable.ic_video)
+            name.text = f.name
+            meta.text = formatSize(f.length())
+            view.setOnClickListener { onSelect(f) }
+            return view
+        }
     }
 }
