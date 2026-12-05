@@ -7,14 +7,16 @@
 #   ./build.sh arm64                      仅编译 arm64（debug + release）
 #   ./build.sh arm32 release              仅编译 arm32 release
 #   ./build.sh arm64 debug -o ~/Desktop   编译 arm64 debug，并把 APK 复制到 ~/Desktop
-#   ./build.sh install                    自动识别 adb 设备架构，编译并安装对应的 release 包
+#   ./build.sh install                    自动识别 adb 设备架构，编译并安装对应的 release 包（覆盖安装、保留设置）
+#   ./build.sh install -c                 全新安装（先卸载旧包再装，设置全部重置）
 #   ./build.sh install -s 127.0.0.1:5555  指定设备安装（多设备时必须指定）
 #
 # 参数:
-#   install 安装目标（编译 release 并 adb install -r）
+#   install 安装目标（编译 release 并 adb install；覆盖安装保留数据，自动清理 debug 残留）
 #   ARCH    all | arm32 | arm64      默认 all（install 时自动识别）
 #   TYPE    debug | release          默认同时编译两种（install 时固定 release）
 #   -s      adb 设备序列号（仅 install 用）
+#   -c      全新安装（先卸载 release/debug 旧包再装，设置全部重置）
 #   -o DIR  将产物 APK 复制到指定目录（目录不存在会自动创建）
 #   -h      显示本帮助
 #
@@ -37,14 +39,16 @@ NUI 一键编译脚本（macOS / Linux）
   ./build.sh arm64                      仅编译 arm64（debug + release）
   ./build.sh arm32 release              仅编译 arm32 release
   ./build.sh arm64 debug -o ~/Desktop   编译 arm64 debug，并把 APK 复制到 ~/Desktop
-  ./build.sh install                    自动识别 adb 设备架构，编译并安装对应 release 包
+  ./build.sh install                    自动识别 adb 设备架构，编译并安装对应 release 包（覆盖安装、保留设置）
+  ./build.sh install -c                 全新安装（先卸载旧包再装，设置全部重置）
   ./build.sh install -s 127.0.0.1:5555  指定设备安装
 
 参数:
-  install 安装目标（强制 release）
+  install 安装目标（强制 release；覆盖安装保留数据，自动清理 debug 残留）
   ARCH    all | arm32 | arm64      默认 all（install 时按设备 ABI 自动选择）
   TYPE    debug | release          默认同时编译两种（install 时固定 release）
   -s      adb 设备序列号（仅 install 用；多设备时必填）
+  -c      全新安装（先卸载 com.nui.launcher 及 .debug 旧包再装，设置全部重置）
   -o DIR  将产物 APK 复制到指定目录（目录不存在会自动创建）
   -h      显示本帮助
 
@@ -94,6 +98,7 @@ detect_arch() {
 # ---------- 解析参数 ----------
 MODE="build"
 ADB_SERIAL=""
+FRESH=""
 while [ $# -gt 0 ]; do
     case "$1" in
         -h|--help) usage ;;
@@ -101,6 +106,7 @@ while [ $# -gt 0 ]; do
         -o=*) OUT_DIR="${1#-o=}"; shift ;;
         -s) ADB_SERIAL="${2:?错误: -s 后需要设备序列号}"; shift 2 ;;
         -s=*) ADB_SERIAL="${1#-s=}"; shift ;;
+        -c|--clean) FRESH="1"; shift ;;
         install|--install|-i) MODE="install"; shift ;;
         all|arm32|arm64) ARCH="$1"; shift ;;
         debug|release) TYPE="$1"; shift ;;
@@ -205,10 +211,25 @@ if [ "$MODE" = "install" ]; then
     fi
     echo ""
     echo "==> 安装到 $DEVICE: $(basename "$APK")"
-    # -r 覆盖安装；-d 允许降级（方便回滚测试）
-    if ! adb -s "$DEVICE" install -r -d "$APK"; then
-        echo "错误: 安装失败（检查设备架构是否为 $ARCH、是否解锁/授权安装）" >&2
-        exit 1
+    if [ "$FRESH" = "1" ]; then
+        # 全新安装（--clean）：先卸载 release / debug 两个包（连同数据一起清除），
+        # 再安装，设置全部重置。
+        echo "==> 卸载旧 NUI（com.nui.launcher / com.nui.launcher.debug）..."
+        adb -s "$DEVICE" uninstall com.nui.launcher >/dev/null 2>&1 || true
+        adb -s "$DEVICE" uninstall com.nui.launcher.debug >/dev/null 2>&1 || true
+        if ! adb -s "$DEVICE" install -r -d "$APK"; then
+            echo "错误: 安装失败（检查设备架构是否为 $ARCH、是否解锁/授权安装）" >&2
+            exit 1
+        fi
+        echo "✅ 已全新安装到 ${DEVICE}（旧包已卸载，设置需重新配置）"
+    else
+        # 默认：覆盖安装保留数据（-r 覆盖、-d 允许降级回滚）；仅卸载 debug 残留包
+        # （com.nui.launcher.debug），保证设备上只有一个 NUI，同时不动 release 数据。
+        adb -s "$DEVICE" uninstall com.nui.launcher.debug >/dev/null 2>&1 || true
+        if ! adb -s "$DEVICE" install -r -d "$APK"; then
+            echo "错误: 安装失败（检查设备架构是否为 $ARCH、是否解锁/授权安装）" >&2
+            exit 1
+        fi
+        echo "✅ 已覆盖安装到 ${DEVICE}（保留数据，已清理 debug 残留）"
     fi
-    echo "✅ 已安装到 $DEVICE"
 fi
