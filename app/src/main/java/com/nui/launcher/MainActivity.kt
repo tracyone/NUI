@@ -2071,6 +2071,36 @@ class MainActivity : AppCompatActivity() {
         }
         binding.dockBar.isClickable = true
         renderDock()
+        // Dock 可用高度变化（DPI 切换、分辨率/系统栏变化）时按新高度重新计算图标尺寸，
+        // 保证任意 DPI 下 4 个图标都完整显示在 dock 栏内（不溢出、不被裁切）。
+        binding.dockItems.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+            if (bottom - top > 0 && bottom - top != oldBottom - oldTop) {
+                val cur = (binding.dockItems.getChildAt(0)?.layoutParams?.width) ?: 0
+                if (cur != dockIconSizePx()) {
+                    binding.dockItems.post { if (!isDestroyed && !isFinishing) renderDock() }
+                }
+            }
+        }
+    }
+
+    /** 计算 Dock 图标实际边长（px）：以设置里的图标比例为上限，再按 dock 栏当前可用高度
+     *  和可用宽度自适应收缩，保证 4 个图标 + 间距始终能完整放进 dock 栏。
+     *  —— DPI 调大后每 dp 折算的像素变多、可用 dp 变少，若仍用固定 90dp*scale 就会溢出被裁。 */
+    private fun dockIconSizePx(): Int {
+        val dm = resources.displayMetrics
+        val dp = dm.density
+        val scale = UiTheme.dockIconScale(this)
+        val preferred = (UiTheme.DEFAULT_DOCK_ICON_DP * dp * scale).toInt()
+        // 高度预算：dockItems 由 weight=1 占满 dock 栏剩余高度（时钟、应用按钮之外的部分）
+        val availH = binding.dockItems.height
+        if (availH <= 0) return preferred
+        val n = (DockSlots.FIXED_COUNT + DockConfig.SLOT_COUNT).coerceAtLeast(1)
+        val gap = (2 * dp).toInt()
+        val fitH = (availH - gap * (n - 1)) / n
+        // 宽度预算：dock 栏宽度减去左右 padding（防止图标比例 140% 时横向超出）
+        val availW = binding.dockBar.width - binding.dockBar.paddingStart - binding.dockBar.paddingEnd
+        val fit = if (availW > 0) minOf(fitH, availW) else fitH
+        return if (fit in 1 until preferred) fit else preferred
     }
 
     /** 按深浅模式应用桌面配色（Dock / 右侧面板 / 地图卡片） */
@@ -2249,8 +2279,8 @@ class MainActivity : AppCompatActivity() {
     private fun renderDock() {
         binding.dockItems.removeAllViews()
         val dp = resources.displayMetrics.density
-        val scale = UiTheme.dockIconScale(this)
-        val size = (UiTheme.DEFAULT_DOCK_ICON_DP * dp * scale).toInt()
+        // 图标尺寸自适应：按设置比例为上限，再受 dock 栏可用高/宽约束（DPI 变化也不会溢出被裁）
+        val size = dockIconSizePx()
         val gap = (2 * dp).toInt()   // 图标间距 2dp
         // 固定 4 个槽位：前 3 个固定（地图/音乐/最近）+ 1 个用户可自定义
         val slotCount = DockSlots.FIXED_COUNT + DockConfig.SLOT_COUNT
