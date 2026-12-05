@@ -54,8 +54,6 @@ class CornerMaskLayer(
     private var wasVisible = false
     private var raster: Bitmap? = null
     private var rasterSrc: Drawable? = null
-    private var screenW = 0
-    private var screenH = 0
 
     /** 角块绘制指令：屏幕坐标矩形 + 角序号（0 左上 / 1 右上 / 2 左下 / 3 右下） */
     private data class Corner(val rect: Rect, val which: Int)
@@ -184,14 +182,19 @@ class CornerMaskLayer(
         return out
     }
 
+    /** 物理屏幕宽（含系统栏区域）。角块矩形是屏幕坐标（getLocationOnScreen），
+     *  裁剪边界必须用物理屏尺寸，不能用 displayMetrics（内容区高度）——系统 docker 栏
+     *  显隐切换（尤其 FLAG_LAYOUT_NO_LIMITS）下两者不一致，会把地图下边两个角块裁到错误位置。 */
     private fun screenWidth(): Int {
-        if (screenW <= 0) screenW = context.resources.displayMetrics.widthPixels
-        return screenW
+        val m = android.util.DisplayMetrics()
+        @Suppress("DEPRECATION") wm.defaultDisplay.getRealMetrics(m)
+        return m.widthPixels
     }
 
     private fun screenHeight(): Int {
-        if (screenH <= 0) screenH = context.resources.displayMetrics.heightPixels
-        return screenH
+        val m = android.util.DisplayMetrics()
+        @Suppress("DEPRECATION") wm.defaultDisplay.getRealMetrics(m)
+        return m.heightPixels
     }
 
     /** 取桌面壁纸的屏幕像素副本（根布局背景），按屏幕尺寸栅格化一次并缓存 */
