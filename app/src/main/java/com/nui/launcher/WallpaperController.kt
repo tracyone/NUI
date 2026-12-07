@@ -50,9 +50,20 @@ class WallpaperController(
         const val REQ_PICK_MINUS_DAY = 0x1012
         /** 负一屏晚上壁纸选图（图片/视频均可） */
         const val REQ_PICK_MINUS_NIGHT = 0x1013
+        /** 负一屏「随机壁纸」选择文件夹（SAF 目录选择器，日夜共用一套） */
+        const val REQ_PICK_MINUS_DIR = 0x1014
         private const val PREFS = "nui_wallpaper"
         private const val MINUS_DAY_BASE = "minus_day"
         private const val MINUS_NIGHT_BASE = "minus_night"
+        /** 随机壁纸文件夹（SAF tree uri）：日夜共用，随机优先级高于白天/晚上壁纸 */
+        private const val KEY_RANDOM_DIR = "minus_random_dir"
+
+        /**
+         * 本次 App 进程（= 一次 NUI 启动）内已为各外观随机选中的媒体，
+         * 保证同一次启动里反复进出负一屏壁纸不变；进程重启才重新抽签。
+         */
+        private val sessionPick = HashMap<String, Uri?>()
+        private val sessionPicked = HashSet<String>()
     }
 
     /** 弹菜单/选图前隐藏悬浮地图，关闭后恢复（由外部注入，同 NavHost/MusicHost 模式） */
@@ -133,7 +144,7 @@ class WallpaperController(
         return name?.let { cropName(it) } ?: activity.getString(com.nui.launcher.R.string.wallpaper_set)
     }
 
-    /** 设置页显示用：负一屏壁纸原始文件名（已裁剪），未设置返回 null。 */
+    /** 设置页显示用：负一屏白天/晚上壁纸状态（手工选择的文件名），未设置返回 null。 */
     fun minusWallpaperDisplayName(day: Boolean): String? {
         if (!hasMinusCustom(day)) return null
         val key = "name_minus_${if (day) "day" else "night"}"
@@ -212,15 +223,197 @@ class WallpaperController(
     /** 当前外观应使用的负一屏壁纸文件（null=跟随桌面）。 */
     private fun currentMinusFile(): File? = minusFile(!UiTheme.isDark(activity))
 
+    // ---------- 随机壁纸（日夜共用一套文件夹，每次 NUI 启动随机一张） ----------
+
+    /** 是否启用了随机壁纸（已选择文件夹）；启用后优先级高于白天/晚上壁纸。 */
+    fun isMinusRandom(): Boolean = randomTreeUri() != null
+
+    /** 随机壁纸文件夹（SAF tree uri），未配置返回 null。 */
+    fun randomTreeUri(): Uri? =
+        activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_RANDOM_DIR, null)
+            ?.let { runCatching { Uri.parse(it) }.getOrNull() }
+
+    /** 本次启动抽中的随机壁纸；未启用或文件夹为空返回 null。 */
+    private fun currentMinusRandomUri(): Uri? = ensureRandomPick()
+
+    /**
+     * 取本次启动的随机结果：同一进程内只抽一次（NUI 启动时随机一张），
+     * 之后进出负一屏/切换主题都不会再变；文件夹为空或读取失败返回 null（回退白天/晚上壁纸）。
+     */
+    private fun ensureRandomPick(): Uri? {
+        if (!sessionPicked.contains("random")) {
+            sessionPicked.add("random")
+            sessionPick["random"] = runCatching { pickRandomFromFolder(randomTreeUri()) }
+                .onFailure { Log.e(TAG, "random pick failed", it) }
+                .getOrNull()
+        }
+        return sessionPick["random"]
+    }
+
+    /** 重新抽签（用户更换/取消文件夹后调用，立即生效而不必等下次启动）。 */
+    private fun resetRandomPick() {
+        sessionPicked.remove("random")
+        sessionPick.remove("random")
+    }
+
+    /** 列出文件夹内可用的 mp4 视频与静态图片，随机取一个。 */
+    private fun pickRandomFromFolder(tree: Uri?): Uri? {
+        if (tree == null) return null
+        val cr = activity.contentResolver
+        val docId = android.provider.DocumentsContract.getTreeDocumentId(tree)
+        val children = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId)
+        val list = ArrayList<Uri>()
+        cr.query(
+            children,
+            arrayOf(
+                android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE,
+                android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            ),
+            null, null, null,
+        )?.use { c ->
+            while (c.moveToNext()) {
+                val id = c.getString(0) ?: continue
+                val mime = (c.getString(1) ?: "").lowercase()
+                if (mime == android.provider.DocumentsContract.Document.MIME_TYPE_DIR) continue
+                val name = (c.getString(2) ?: "").lowercase()
+                val isVideo = mime.startsWith("video/") && (name.endsWith(".mp4") || name.endsWith(".m4v") || mime == "video/mp4")
+                val isImage = mime.startsWith("image/")
+                if (isVideo || isImage) list.add(
+                    android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, id)
+                )
+            }
+        }
+        if (list.isEmpty()) return null
+        return list[java.util.Random().nextInt(list.size)]
+    }
+
+    /** 随机壁纸文件夹的显示名（设置页状态文字用）。 */
+    fun minusRandomFolderName(): String? {
+        val tree = randomTreeUri() ?: return null
+        val name = runCatching {
+            val cr = activity.contentResolver
+            val docId = android.provider.DocumentsContract.getTreeDocumentId(tree)
+            val docUri = android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, docId)
+            cr.query(docUri, arrayOf(android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)
+                ?.use { if (it.moveToFirst()) it.getString(0) else null }
+        }.getOrNull()
+        return "随机：${name?.let { cropName(it) } ?: "已选文件夹"}"
+    }
+
+    /** 打开系统目录选择器，设置「随机壁纸」文件夹（日夜共用）。 */
+    fun pickMinusDir() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+            )
+        }
+        runCatching {
+            activity.startActivityForResult(Intent.createChooser(intent, "选择随机壁纸文件夹"), REQ_PICK_MINUS_DIR)
+        }.onFailure {
+            NuiToast.show(activity, "系统不支持选择文件夹", Toast.LENGTH_SHORT)
+            Log.e(TAG, "pick minus dir failed", it)
+        }
+    }
+
+    /** 处理随机壁纸文件夹选择结果：持久化授权 + 保存目录 + 立即抽一张。 */
+    fun onMinusDirActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode != REQ_PICK_MINUS_DIR) return
+        onShowFloat?.invoke()
+        if (resultCode != Activity.RESULT_OK || data?.data == null) return
+        val tree = data.data!!
+        try {
+            // 持久化授权，重启后仍可读取（部分 ROM 不支持，失败不影响本次使用）
+            runCatching {
+                activity.contentResolver.takePersistableUriPermission(
+                    tree, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putString(KEY_RANDOM_DIR, tree.toString()).apply()
+            resetRandomPick()
+            val picked = ensureRandomPick()
+            if (picked == null) {
+                NuiToast.show(activity, "文件夹里没有 mp4 视频或图片", Toast.LENGTH_LONG)
+            } else {
+                NuiToast.show(activity, "负一屏壁纸：每次启动从文件夹随机", Toast.LENGTH_SHORT)
+            }
+            onMinusWallpaperChanged?.invoke()
+        } catch (e: Exception) {
+            Log.e(TAG, "set random dir failed", e)
+            NuiToast.show(activity, "随机壁纸设置失败", Toast.LENGTH_SHORT)
+        }
+    }
+
+    /** 关闭随机壁纸（回到白天/晚上壁纸）。 */
+    fun clearMinusRandom() {
+        activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .remove(KEY_RANDOM_DIR).apply()
+        resetRandomPick()
+        onMinusWallpaperChanged?.invoke()
+    }
+
+    /** 当前负一屏视频壁纸（随机模式抽到视频）Uri，非随机/非视频返回 null。 */
+    fun minusWallpaperVideoUri(): Uri? {
+        if (!isMinusRandom()) return null
+        val uri = currentMinusRandomUri() ?: return null
+        val mime = runCatching { activity.contentResolver.getType(uri) }.getOrNull() ?: ""
+        return if (mime.startsWith("video/")) uri else null
+    }
+
+    /** 负一屏当前是否为视频壁纸（手工视频文件 或 随机抽到视频）。 */
+    fun hasMinusVideo(): Boolean =
+        minusWallpaperPath() != null || minusWallpaperVideoUri() != null
+
+    /** 随机模式下抽到的是否为图片。 */
+    private fun randomPickIsImage(): Boolean {
+        if (!isMinusRandom()) return false
+        val uri = currentMinusRandomUri() ?: return false
+        val mime = runCatching { activity.contentResolver.getType(uri) }.getOrNull() ?: ""
+        return mime.startsWith("image/")
+    }
+
+    /** 解码随机图片（带采样 + 居中裁剪到屏幕尺寸）。 */
+    private fun decodeRandomBitmap(uri: Uri): Bitmap? {
+        return try {
+            val sw = activity.resources.displayMetrics.widthPixels
+            val sh = activity.resources.displayMetrics.heightPixels
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            activity.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            val sample = calcSample(bounds.outWidth, bounds.outHeight, sw, sh)
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            val bmp = activity.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, opts)
+            } ?: return null
+            centerCrop(bmp, sw, sh)
+        } catch (e: Exception) {
+            Log.e(TAG, "decode random bitmap failed", e); null
+        }
+    }
+
     /** 当前负一屏壁纸是否为视频（文件存在且扩展名为 .mp4）。 */
     private fun isVideoFile(f: File?): Boolean =
         f != null && f.extension.equals("mp4", ignoreCase = true)
 
     /** 负一屏视频壁纸路径（当前槽位为视频时）。 */
-    fun minusWallpaperPath(): String? = currentMinusFile()?.takeIf { isVideoFile(it) }?.absolutePath
+    fun minusWallpaperPath(): String? {
+        // 随机壁纸优先级最高：开启后完全忽略白天/晚上壁纸的手工文件
+        if (isMinusRandom()) return null
+        return currentMinusFile()?.takeIf { isVideoFile(it) }?.absolutePath
+    }
 
-    /** 负一屏静态壁纸 Bitmap（当前槽位为图片时，居中裁剪到屏幕尺寸）。 */
+    /** 负一屏静态壁纸 Bitmap（当前槽位为图片时，居中裁剪到屏幕尺寸）。
+     *  随机壁纸优先：开启后只认随机抽到的图片，不再回退到白天/晚上壁纸。 */
     fun minusWallpaperBitmap(): Bitmap? {
+        if (isMinusRandom()) {
+            // 抽到视频时由 minusWallpaperVideoUri() 负责播放，这里返回 null
+            if (!randomPickIsImage()) return null
+            val uri = currentMinusRandomUri() ?: return null
+            return decodeRandomBitmap(uri)
+        }
         val file = currentMinusFile() ?: return null
         if (isVideoFile(file)) return null
         return try {
@@ -243,7 +436,7 @@ class WallpaperController(
     /** 弹负一屏指定槽位的壁纸菜单：跟随桌面 / 选择壁纸。 */
     fun showMinusMenu(day: Boolean) {
         val label = if (day) "白天" else "晚上"
-        val has = hasMinusCustom(day)
+        val has = minusFile(day) != null
         val items = if (has) arrayOf("跟随桌面", "选择新壁纸") else arrayOf("跟随桌面", "选择壁纸")
         onHideFloat?.invoke()
         followUpPending = false
@@ -253,6 +446,29 @@ class WallpaperController(
                 when (which) {
                     0 -> resetMinus(day)
                     1 -> { followUpPending = true; pickMinus(day) }
+                }
+            }.create()
+        d.setOnDismissListener { if (!followUpPending) onShowFloat?.invoke() }
+        d.show()
+    }
+
+    /** 弹「随机壁纸」菜单：选择/更换文件夹、关闭随机。 */
+    fun showMinusRandomMenu() {
+        val has = isMinusRandom()
+        val items = if (has) arrayOf("更换文件夹", "关闭随机壁纸")
+        else arrayOf("选择文件夹")
+        onHideFloat?.invoke()
+        followUpPending = false
+        val d = AlertDialog.Builder(activity)
+            .setTitle("负一屏随机壁纸")
+            .setItems(items) { _, which ->
+                // has=true 时第 2 项才是"关闭"；只有一个"选择文件夹"时点哪一项都要去选目录
+                if (has && which == 1) {
+                    clearMinusRandom()
+                    NuiToast.show(activity, "已关闭随机壁纸", Toast.LENGTH_SHORT)
+                } else {
+                    followUpPending = true
+                    pickMinusDir()
                 }
             }.create()
         d.setOnDismissListener { if (!followUpPending) onShowFloat?.invoke() }
@@ -293,6 +509,12 @@ class WallpaperController(
             queryDisplayName(uri)?.let { name ->
                 activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                     .edit().putString("name_minus_${if (day) "day" else "night"}", name).apply()
+            }
+            // 手工指定了白天/晚上壁纸：随机模式让位，否则新设置看起来"没生效"
+            if (isMinusRandom()) {
+                activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                    .remove(KEY_RANDOM_DIR).apply()
+                resetRandomPick()
             }
             NuiToast.show(activity, "负一屏${if (day) "白天" else "晚上"}壁纸已设置", Toast.LENGTH_SHORT)
             if (ext == "mp4") warnIfVideoOversized(target)

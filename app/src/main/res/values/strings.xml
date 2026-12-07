@@ -108,4 +108,14 @@
     <string name="multi_hide_confirm_title">隐藏选中的 %1$d 个应用？</string>
     <string name="multi_hide_confirm_msg">隐藏后这些应用将不在应用列表和桌面网格中显示，可在 桌面设置 → 应用 → 管理隐藏应用 中恢复。</string>
     <string name="multi_hide_done">已隐藏 %1$d 个应用</string>
+
+    <!-- 语音助手唤醒感知（无障碍） -->
+    <string name="voice_accessibility_label">NUI 语音感知</string>
+    <string name="voice_accessibility_desc">检测车机语音助手界面是否弹出，弹出时临时收起高德悬浮地图，避免遮挡语音界面。不读取屏幕内容。</string>
+    <string name="voice_hide_float_title">语音唤醒时隐藏悬浮地图</string>
+    <string name="voice_hide_float_desc">语音助手弹出时收起高德浮窗，语音结束后自动恢复</string>
+    <string name="voice_access_service_title">NUI 语音感知服务</string>
+    <string name="voice_access_service_on">已开启</string>
+    <string name="voice_access_service_off">去开启</string>
+    <string name="voice_access_service_desc">需要在系统无障碍设置里启用「NUI 语音感知」，否则无法感知语音唤醒</string>
 </resources>

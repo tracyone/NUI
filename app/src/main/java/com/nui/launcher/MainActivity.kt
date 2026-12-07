@@ -43,6 +43,8 @@ import com.nui.launcher.map.MapSources
 import com.nui.launcher.music.MusicHost
 import com.nui.launcher.nav.NavHost
 import com.nui.launcher.UiTheme
+import com.nui.launcher.voice.VoiceAssist
+import com.nui.launcher.voice.VoiceAssistBus
 
 class MainActivity : AppCompatActivity() {
 
@@ -68,6 +70,12 @@ class MainActivity : AppCompatActivity() {
 
     /** 当前打开的桌面设置面板（选壁纸返回后刷新状态） */
     private var settingsDialog: com.nui.launcher.settings.SettingsDialog? = null
+
+    /**
+     * 语音助手唤醒/结束：唤醒时把高德悬浮地图（含分割条、圆角遮罩）收起来，
+     * 否则语音界面会被浮窗压住；语音结束后按原状态恢复。
+     */
+    private val voiceAssistListener = VoiceAssistBus.Listener { active -> onVoiceAssistChanged(active) }
 
     /** 桌面天气动画每次展示时长（毫秒），展示结束后淡出隐藏 */
     private val weatherLayerShowMs = 20_000L
@@ -702,7 +710,8 @@ class MainActivity : AppCompatActivity() {
         if (!::wallpaper.isInitialized) { root.background = null; video?.visibility = View.GONE; return }
         // 按当前槽位文件类型自动判断：视频 → 播放；图片 → 显示；无文件 → 跟随桌面
         val path = wallpaper.minusWallpaperPath()
-        if (!path.isNullOrBlank() && video != null) {
+        val uri = wallpaper.minusWallpaperVideoUri()
+        if ((!path.isNullOrBlank() || uri != null) && video != null) {
             root.background = null
             ivMinusWallpaper?.visibility = View.GONE
             video.visibility = View.VISIBLE
@@ -715,7 +724,8 @@ class MainActivity : AppCompatActivity() {
                 video.visibility = View.GONE
                 root.background = null
             }
-            video.setVideo(path)   // centerCrop 铺满、静音循环
+            // 随机壁纸抽到视频：直接播放 SAF content:// 源，不复制大文件
+            if (uri != null) video.setVideo(uri) else video.setVideo(path!!)   // centerCrop 铺满、静音循环
         } else {
             val bmp = wallpaper.minusWallpaperBitmap()
             video?.release()
@@ -1787,11 +1797,13 @@ class MainActivity : AppCompatActivity() {
         super.onActivityResult(requestCode, resultCode, data)
         wallpaper.onActivityResult(requestCode, resultCode, data)
         wallpaper.onMinusActivityResult(requestCode, resultCode, data)
-        // 从图库选壁纸返回后，刷新设置面板中壁纸的状态文字
+        wallpaper.onMinusDirActivityResult(requestCode, resultCode, data)
+        // 从图库/文件夹选择器返回后，刷新设置面板中壁纸的状态文字
         val wc = com.nui.launcher.WallpaperController
         if (requestCode == wc.REQ_PICK ||
             requestCode == wc.REQ_PICK_MINUS_DAY ||
-            requestCode == wc.REQ_PICK_MINUS_NIGHT) {
+            requestCode == wc.REQ_PICK_MINUS_NIGHT ||
+            requestCode == wc.REQ_PICK_MINUS_DIR) {
             settingsDialog?.refreshWallpaper()
         }
         // 全屏视频返回：带回播放位置与状态，在音乐窗口续播
@@ -1984,7 +1996,7 @@ class MainActivity : AppCompatActivity() {
         // 播放器仍在解码但画面不合成（透出桌面壁纸，表现为"动态壁纸设置无效"）。强制重绑 surface 重启。
         if (::wallpaper.isInitialized &&
             binding.viewPager.currentItem == 0 &&
-            wallpaper.minusWallpaperPath() != null
+            wallpaper.hasMinusVideo()
         ) {
             binding.viewPager.post {
                 if (!isDestroyed && !isFinishing && binding.viewPager.currentItem == 0) {
@@ -2032,6 +2044,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        VoiceAssistBus.removeListener(voiceAssistListener)
         unregisterReceiver(amapDayNightReceiver)
         runCatching { unregisterReceiver(packageChangeReceiver) }
         // if (::trafficLightMonitor.isInitialized) trafficLightMonitor.stop()
@@ -2461,6 +2474,36 @@ class MainActivity : AppCompatActivity() {
         mapHost.showDivider()
 
         btnSwitchMap.setOnClickListener { showMapPicker() }
+
+        // 语音唤醒感知：无障碍服务在同一进程，通过总线路由到这里
+        VoiceAssistBus.addListener(voiceAssistListener)
+    }
+
+    /** 语音助手状态变化：唤醒即收起悬浮地图，结束后恢复 */
+    private fun onVoiceAssistChanged(active: Boolean) {
+        if (!VoiceAssist.enabled(this)) return
+        if (VoiceAssistBus.active != active) return
+        if (active) {
+            if (::mapHost.isInitialized && mapHost.suspendForVoiceAssist()) {
+                // 遮罩/互换横条跟随分割条一起收掉
+                if (::cornerMaskLayer.isInitialized) cornerMaskLayer.detach()
+            }
+            // 语音交互需要听清用户说话：音乐有在播放就先暂停（记录状态，结束后恢复）
+            if (::musicHost.isInitialized) musicHost.pauseForVoice()
+            return
+        }
+        // 语音结束：只恢复被语音暂停的音乐，用户自己暂停的不动
+        if (::musicHost.isInitialized) musicHost.resumeAfterVoice()
+        if (!::mapHost.isInitialized) return
+        val desktopVisible = lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
+            binding.viewPager.currentItem == 1
+        if (!desktopVisible) {
+            // 语音结束后没回到桌面：只清状态，浮窗交给下次 onResume / 切回 page0 恢复
+            mapHost.restoreAfterVoiceAssist(allowShow = false)
+            return
+        }
+        mapHost.restoreAfterVoiceAssist(allowShow = true)
+        syncCornerMask()
     }
 
     /** 地图几何/布局变化后刷新悬浮分割条位置（mapHost 可能未初始化则跳过） */
@@ -3058,6 +3101,8 @@ class MainActivity : AppCompatActivity() {
                     dlg.minusWallpaperStatus = { day ->
                         wallpaper.minusWallpaperDisplayName(day) ?: "跟随桌面"
                     }
+                    dlg.minusRandomStatus = { wallpaper.minusRandomFolderName() ?: "未启用" }
+                    dlg.onMinusRandomPick = { wallpaper.showMinusRandomMenu() }
                     // 负一屏偏好（大号时钟 / 闲置自动进入 / 等待时间）变化即时生效
                     dlg.onMinusPrefsChanged = { applyMinusPrefs() }
                     // 设置面板关闭时刷新桌面主题/dock/音乐栏/应用列表（Dialog 关闭不触发 onResume）

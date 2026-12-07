@@ -100,7 +100,9 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var optWallpaperNight: View
     private lateinit var optWallpaperMinusDay: View
     private lateinit var optWallpaperMinusNight: View
+    private lateinit var optWallpaperMinusRandom: View
     private lateinit var tvWallpaperMinusDayStatus: TextView
+    private lateinit var tvWallpaperMinusRandomStatus: TextView
     private lateinit var tvWallpaperMinusNightStatus: TextView
     private lateinit var tvWallpaperDayStatus: TextView
     private lateinit var tvWallpaperNightStatus: TextView
@@ -180,9 +182,11 @@ class SettingsActivity : AppCompatActivity() {
         optWallpaperNight = findViewById(R.id.optWallpaperNight)
         optWallpaperMinusDay = findViewById(R.id.optWallpaperMinusDay)
         optWallpaperMinusNight = findViewById(R.id.optWallpaperMinusNight)
+        optWallpaperMinusRandom = findViewById(R.id.optWallpaperMinusRandom)
         tvWallpaperDayStatus = findViewById(R.id.tvWallpaperDayStatus)
         tvWallpaperNightStatus = findViewById(R.id.tvWallpaperNightStatus)
         tvWallpaperMinusDayStatus = findViewById(R.id.tvWallpaperMinusDayStatus)
+        tvWallpaperMinusRandomStatus = findViewById(R.id.tvWallpaperMinusRandomStatus)
         tvWallpaperMinusNightStatus = findViewById(R.id.tvWallpaperMinusNightStatus)
         tvWallpaperHint = findViewById(R.id.tvWallpaperHint)
 
@@ -272,6 +276,7 @@ class SettingsActivity : AppCompatActivity() {
         optWallpaperNight.setOnClickListener { wallpaper.showMenu(com.nui.launcher.WallpaperController.Slot.NIGHT) }
         optWallpaperMinusDay.setOnClickListener { wallpaper.showMinusMenu(true) }
         optWallpaperMinusNight.setOnClickListener { wallpaper.showMinusMenu(false) }
+        optWallpaperMinusRandom.setOnClickListener { wallpaper.showMinusRandomMenu() }
         refreshWallpaper()
         // 应用 → 管理隐藏应用：点击弹出隐藏列表，可恢复显示
         findViewById<View>(R.id.optHiddenApps).setOnClickListener { showHiddenAppsDialog() }
@@ -733,6 +738,7 @@ class SettingsActivity : AppCompatActivity() {
         // 负一屏白天/晚上壁纸：跟随桌面 / 文件名
         tvWallpaperMinusDayStatus.text = wallpaper.minusWallpaperDisplayName(true) ?: "跟随桌面"
         tvWallpaperMinusNightStatus.text = wallpaper.minusWallpaperDisplayName(false) ?: "跟随桌面"
+        tvWallpaperMinusRandomStatus.text = wallpaper.minusRandomFolderName() ?: "未启用"
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -743,6 +749,10 @@ class SettingsActivity : AppCompatActivity() {
             refreshWallpaper()
         } else if (requestCode == wc.REQ_PICK_MINUS_DAY || requestCode == wc.REQ_PICK_MINUS_NIGHT) {
             if (::wallpaper.isInitialized) wallpaper.onMinusActivityResult(requestCode, resultCode, data)
+            refreshWallpaper()
+        } else if (requestCode == wc.REQ_PICK_MINUS_DIR) {
+            // 随机壁纸：选了文件夹后立即抽一张并刷新状态文字
+            if (::wallpaper.isInitialized) wallpaper.onMinusDirActivityResult(requestCode, resultCode, data)
             refreshWallpaper()
         }
     }

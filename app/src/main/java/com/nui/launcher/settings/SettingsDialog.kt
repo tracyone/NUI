@@ -99,9 +99,11 @@ class SettingsDialog(context: Context) : Dialog(context) {
     private lateinit var optWallpaperNight: View
     private lateinit var optWallpaperMinusDay: View
     private lateinit var optWallpaperMinusNight: View
+    private lateinit var optWallpaperMinusRandom: View
     private lateinit var tvWallpaperDayStatus: TextView
     private lateinit var tvWallpaperNightStatus: TextView
     private lateinit var tvWallpaperMinusDayStatus: TextView
+    private lateinit var tvWallpaperMinusRandomStatus: TextView
     private lateinit var tvWallpaperMinusNightStatus: TextView
     private lateinit var tvWallpaperHint: TextView
 
@@ -137,6 +139,10 @@ class SettingsDialog(context: Context) : Dialog(context) {
 
     /** 负一屏指定槽位壁纸状态文字（由 MainActivity 注入，"跟随桌面/已设置"） */
     var minusWallpaperStatus: ((day: Boolean) -> String)? = null
+    /** 负一屏随机壁纸状态文字（文件夹名 / 未启用） */
+    var minusRandomStatus: (() -> String)? = null
+    /** 点击"负一屏随机壁纸"行：弹选择/更换/关闭菜单 */
+    var onMinusRandomPick: (() -> Unit)? = null
 
     /** 「音乐悬浮显示」开关变化（由 MainActivity 注入，立即同步音乐浮窗） */
     var onMusicFloatChanged: (() -> Unit)? = null
@@ -219,9 +225,11 @@ class SettingsDialog(context: Context) : Dialog(context) {
         optWallpaperNight = findViewById(R.id.optWallpaperNight)
         optWallpaperMinusDay = findViewById(R.id.optWallpaperMinusDay)
         optWallpaperMinusNight = findViewById(R.id.optWallpaperMinusNight)
+        optWallpaperMinusRandom = findViewById(R.id.optWallpaperMinusRandom)
         tvWallpaperDayStatus = findViewById(R.id.tvWallpaperDayStatus)
         tvWallpaperNightStatus = findViewById(R.id.tvWallpaperNightStatus)
         tvWallpaperMinusDayStatus = findViewById(R.id.tvWallpaperMinusDayStatus)
+        tvWallpaperMinusRandomStatus = findViewById(R.id.tvWallpaperMinusRandomStatus)
         tvWallpaperMinusNightStatus = findViewById(R.id.tvWallpaperMinusNightStatus)
         tvWallpaperHint = findViewById(R.id.tvWallpaperHint)
         findViewById<View>(R.id.optHiddenApps).setOnClickListener { showHiddenAppsDialog() }
@@ -311,6 +319,25 @@ class SettingsDialog(context: Context) : Dialog(context) {
         NuiTts(context).warmUp()
         refreshVoiceSupport()
         renderVoice()
+        // 语音助手唤醒时隐藏悬浮地图（需要开启无障碍服务才能生效）
+        findViewById<View>(R.id.optVoiceHideFloat).setOnClickListener {
+            com.nui.launcher.voice.VoiceAssist.setEnabled(
+                context,
+                !com.nui.launcher.voice.VoiceAssist.enabled(context),
+            )
+            renderVoiceAssist()
+        }
+        findViewById<View>(R.id.optVoiceAccessService).setOnClickListener {
+            if (!com.nui.launcher.voice.VoiceAssist.enabled(context)) {
+                Toast.makeText(context, R.string.voice_hide_float_desc, Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val intent = Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            runCatching { context.startActivity(intent) }
+                .onFailure { Toast.makeText(context, "无法打开系统无障碍设置", Toast.LENGTH_SHORT).show() }
+        }
+        renderVoiceAssist()
         renderMap()
         renderAbout()
         // 外观 → 壁纸：白天 / 晚上（点击弹菜单，由宿主接管选图）
@@ -318,6 +345,7 @@ class SettingsDialog(context: Context) : Dialog(context) {
         optWallpaperNight.setOnClickListener { onWallpaperPick?.invoke(com.nui.launcher.WallpaperController.Slot.NIGHT) }
         optWallpaperMinusDay.setOnClickListener { onMinusWallpaperPick?.invoke(true) }
         optWallpaperMinusNight.setOnClickListener { onMinusWallpaperPick?.invoke(false) }
+        optWallpaperMinusRandom.setOnClickListener { onMinusRandomPick?.invoke() }
         // 负一屏分组：闲置自动进入 / 等待时间
         optAutoMinus = findViewById(R.id.optAutoMinus)
         checkAutoMinus = findViewById(R.id.checkAutoMinus)
@@ -538,6 +566,8 @@ class SettingsDialog(context: Context) : Dialog(context) {
             panels[i].visibility = if (isSel) View.VISIBLE else View.GONE
         }
         if (index == 5) renderApps()
+        // 语音页：每次进入刷新无障碍服务状态（用户可能刚从系统设置里打开/关闭）
+        if (index == 4) renderVoiceAssist()
     }
 
     /** 应用管理：列出已隐藏的应用 */
@@ -813,6 +843,7 @@ class SettingsDialog(context: Context) : Dialog(context) {
         tvWallpaperDayStatus.setTextColor(p.value)
         tvWallpaperNightStatus.setTextColor(p.value)
         tvWallpaperMinusDayStatus.setTextColor(p.value)
+        tvWallpaperMinusRandomStatus.setTextColor(p.value)
         tvWallpaperMinusNightStatus.setTextColor(p.value)
         tvWallpaperHint.setTextColor(p.value)
         // 负一屏分组（新增项：大号时钟 / 闲置自动进入 / 等待时间）
@@ -864,6 +895,24 @@ class SettingsDialog(context: Context) : Dialog(context) {
         val g = NuiTts.voiceGender(context)
         checkVoiceFemale.visibility = if (g == NuiTts.VOICE_FEMALE) View.VISIBLE else View.GONE
         checkVoiceMale.visibility = if (g == NuiTts.VOICE_MALE) View.VISIBLE else View.GONE
+    }
+
+    /** 语音感知：隐藏悬浮地图开关 + 无障碍服务是否已开启 */
+    private fun renderVoiceAssist() {
+        val enabled = com.nui.launcher.voice.VoiceAssist.enabled(context)
+        val serviceOn = com.nui.launcher.voice.VoiceAssist.isServiceEnabled(context)
+        findViewById<View>(R.id.checkVoiceHideFloat).visibility = if (enabled) View.VISIBLE else View.GONE
+        findViewById<View>(R.id.optVoiceHideFloat).alpha = 1f
+        val state = findViewById<TextView>(R.id.tvVoiceAccessState)
+        state.text = context.getString(
+            if (serviceOn) R.string.voice_access_service_on else R.string.voice_access_service_off,
+        )
+        // 服务未开启时强调一下（点这一行会跳到系统无障碍设置）
+        state.alpha = if (serviceOn) 0.6f else 1f
+        state.setTextColor(
+            if (serviceOn) UiTheme.settingsPalette(UiTheme.isDark(context)).value
+            else androidx.core.content.ContextCompat.getColor(context, R.color.settings_btn_text),
+        )
     }
 
     private fun renderMusicStyle() {
@@ -972,6 +1021,7 @@ class SettingsDialog(context: Context) : Dialog(context) {
             ?: context.getString(R.string.wallpaper_default)
         tvWallpaperMinusDayStatus.text = minusWallpaperStatus?.invoke(true) ?: "跟随桌面"
         tvWallpaperMinusNightStatus.text = minusWallpaperStatus?.invoke(false) ?: "跟随桌面"
+        tvWallpaperMinusRandomStatus.text = minusRandomStatus?.invoke() ?: "未启用"
     }
 
     private fun render() = render(UiTheme.isDark(context))

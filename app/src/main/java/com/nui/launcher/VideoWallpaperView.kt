@@ -1,6 +1,7 @@
 package com.nui.launcher
 
 import android.content.Context
+import android.net.Uri
 import android.graphics.Matrix
 import android.media.MediaPlayer
 import android.os.Handler
@@ -36,6 +37,8 @@ class VideoWallpaperView @JvmOverloads constructor(
 
     private var mediaPlayer: MediaPlayer? = null
     private var videoPath: String? = null
+    /** SAF content:// 视频源（随机壁纸从用户选的文件夹里抽取的视频） */
+    private var videoUri: Uri? = null
     private var surface: Surface? = null
     private var prepared = false
     private var wantPlaying = false
@@ -57,11 +60,24 @@ class VideoWallpaperView @JvmOverloads constructor(
 
     /** 设置视频路径；surface 已就绪则确定性起播，否则等 surface 可用时自动播放。 */
     fun setVideo(path: String) {
-        val changed = videoPath != path
+        val changed = videoPath != path || videoUri != null
         videoPath = path
+        videoUri = null
         prepareRetries = 0
         if (changed) {
             // 新视频：释放旧播放器，由 ensurePlaying 重新创建
+            releasePlayer(retainPath = true)
+        }
+        ensurePlaying()
+    }
+
+    /** 设置 content:// 视频源（随机壁纸）；与 [setVideo] 二选一，后设置的覆盖前者。 */
+    fun setVideo(uri: Uri) {
+        val changed = videoUri != uri || videoPath != null
+        videoUri = uri
+        videoPath = null
+        prepareRetries = 0
+        if (changed) {
             releasePlayer(retainPath = true)
         }
         ensurePlaying()
@@ -76,7 +92,7 @@ class VideoWallpaperView @JvmOverloads constructor(
      */
     fun ensurePlaying() {
         wantPlaying = true
-        val path = videoPath ?: return
+        if (videoPath == null && videoUri == null) return
         val s = surface ?: return
         val mp = mediaPlayer
         when {
@@ -96,7 +112,7 @@ class VideoWallpaperView @JvmOverloads constructor(
      */
     fun forceRestart() {
         wantPlaying = true
-        if (videoPath == null || surface == null) return
+        if ((videoPath == null && videoUri == null) || surface == null) return
         releasePlayer(retainPath = true)
         prepareRetries = 0
         startPlay()
@@ -124,7 +140,7 @@ class VideoWallpaperView @JvmOverloads constructor(
             runCatching { mp.stop() }
             runCatching { mp.release() }
         }
-        if (!retainPath) videoPath = null
+        if (!retainPath) { videoPath = null; videoUri = null }
     }
 
     /** 外部彻底释放（Activity 销毁等）。 */
@@ -187,13 +203,15 @@ class VideoWallpaperView @JvmOverloads constructor(
     }
 
     private fun startPlay() {
-        val path = videoPath ?: return
+        val path = videoPath
+        val uri = videoUri
+        if (path == null && uri == null) return
         val s = surface ?: return
         releasePlayer(retainPath = true)
         val token = playToken
         try {
             val mp = MediaPlayer()
-            mp.setDataSource(path)
+            if (uri != null) mp.setDataSource(context, uri) else mp.setDataSource(path)
             mp.setSurface(s)
             mp.isLooping = true
             mp.setVolume(0f, 0f) // 静音

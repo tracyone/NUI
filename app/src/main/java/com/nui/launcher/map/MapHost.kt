@@ -1355,6 +1355,56 @@ class MapHost(
 
     fun isDividerShown() = dividerShown
 
+    // ==================== 语音助手唤醒期间让位 ====================
+    // 语音助手界面（DuerOS 等）弹出时会被高德浮窗压住，导致用户看不到语音交互界面。
+    // 这里在语音唤醒时把浮窗、分割条、圆角遮罩一起收掉，语音结束后按原状态恢复。
+
+    /** 是否因为语音助手唤醒而临时隐藏 */
+    private var suspendedForVoice = false
+    private var voiceResumeFloat = false
+    private var voiceResumeDivider = false
+
+    /**
+     * 语音助手被唤醒：临时关闭高德浮窗（含分割条/圆角遮罩）。
+     * @return true 表示本次确实隐藏了内容，需要后续 [restoreAfterVoiceAssist]
+     */
+    fun suspendForVoiceAssist(): Boolean {
+        if (suspendedForVoice) return true
+        // 自动启动地图回桌面流程中不动，避免打乱 goBackToNui 的恢复节奏
+        if (pendingReturnShow) return false
+        val wasFloat = floatEnabled
+        val wasDivider = dividerShown
+        if (!wasFloat && !wasDivider) return false
+        suspendedForVoice = true
+        voiceResumeFloat = wasFloat
+        voiceResumeDivider = wasDivider
+        closeFloat()
+        setDividerVisible(false)
+        return true
+    }
+
+    /**
+     * 语音助手结束：恢复唤醒前的浮窗/分割条状态。
+     * @param allowShow false 时只清状态不重建浮窗（语音结束后没回到桌面，交给下次 onResume 恢复）
+     */
+    fun restoreAfterVoiceAssist(allowShow: Boolean = true) {
+        if (!suspendedForVoice) return
+        suspendedForVoice = false
+        val needFloat = voiceResumeFloat
+        val needDivider = voiceResumeDivider
+        voiceResumeFloat = false
+        voiceResumeDivider = false
+        if (!allowShow) return
+        if (needFloat) {
+            // closeFloat 已把 floatEnabled 置 false，必须走 force 重建而不是 resumeFloat
+            showFloat(force = true)
+        }
+        if (needDivider) setDividerVisible(true)
+    }
+
+    /** 语音隐藏期间（用于外部判断，例如避免 onResume 把浮窗又拉回来） */
+    fun isSuspendedForVoice(): Boolean = suspendedForVoice
+
     private fun ensureDivider() {
         if (dividerOverlay != null) return
         val barW = dp(DIVIDER_BAR_W_DP)

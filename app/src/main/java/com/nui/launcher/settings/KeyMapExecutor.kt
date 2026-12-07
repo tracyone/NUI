@@ -24,6 +24,9 @@ object KeyMapExecutor {
                 if (video != null && video.isActive()) video.next() else music?.next()
             KeyMapConfig.ACTION_MUSIC_PREV ->
                 if (video != null && video.isActive()) video.prev() else music?.prev()
+            // 暂停/播放：视频播放中优先控视频；音乐有会话则切状态，无会话则拉起绑定音乐
+            KeyMapConfig.ACTION_MUSIC_TOGGLE ->
+                if (video != null && video.isActive()) video.togglePlay() else music?.onPlayPressed()
             KeyMapConfig.ACTION_NAV_HOME -> nav?.naviHome()
             KeyMapConfig.ACTION_NAV_COMPANY -> nav?.naviCompany()
             KeyMapConfig.ACTION_TOGGLE_DOCK -> {

@@ -143,6 +143,39 @@ class MusicHost(
         Log.i(TAG, "视频结束：恢复音乐")
     }
 
+    /** 由语音助手唤醒触发的暂停；只有这种情况才在语音窗口消失后自动恢复 */
+    @Volatile private var voicePausedMusic = false
+
+    /**
+     * 语音助手唤醒时暂停音乐：仅当音乐正在播放才暂停，并记录，语音结束后由 [resumeAfterVoice] 恢复。
+     * 与 [pauseForTts] 同路径（userPause + transportControls.pause），避免 maybeAutoResume 自动救活。
+     */
+    fun pauseForVoice() {
+        val c = currentController ?: return
+        val st = c.playbackState ?: return
+        if (st.state != PlaybackState.STATE_PLAYING) return
+        userPause()
+        runCatching { c.transportControls.pause() }
+        voicePausedMusic = true
+        Log.i(TAG, "语音唤醒：暂停音乐 ${c.packageName}")
+    }
+
+    /** 语音助手窗口消失后恢复音乐：只恢复被语音暂停的音乐，用户自己暂停的不受影响。 */
+    fun resumeAfterVoice() {
+        if (!voicePausedMusic) return
+        voicePausedMusic = false
+        // 语音期间如果又开始了视频播放或 NUI 正在播报，不能把音乐放出来抢声音；
+        // 这两种情况各自有恢复入口（resumeAfterVideo / resumeAfterTts），这里只丢弃记录。
+        if (uiSuspended || ttsPausedMusic) {
+            Log.i(TAG, "语音结束：视频/播报占用中，不恢复音乐")
+            return
+        }
+        userPaused = false
+        cancelAllAuto()
+        runCatching { currentController?.transportControls?.play() }
+        Log.i(TAG, "语音结束：恢复音乐")
+    }
+
     init {
         // NUI 发声（速度/红绿灯/问候语）期间主动暂停音乐，发声结束再恢复。
         // 外部声音打断时播放器引擎并不会停，只靠位置推断必然错位，直接走暂停最可靠。
@@ -1107,7 +1140,13 @@ class MusicHost(
     private var primeAttemptedPkg: String? = null
     /** 创建悬浮歌词时记录的背景不透明度（0-100），设置变化时用于触发重建 */
     private var lastLyricBgAlpha = -1
-    private var lyricFloatNext: TextView? = null
+    private var lyricFloatNext: KaraokeTextView? = null
+    /** 最近一次排布用的"当前行|下一行"文本，用于避免每次 tick 重排字号 */
+    private var lyricLineKey: String? = null
+    /** 两行歌词的纵向容器（按奇偶句交换上下顺序） */
+    private var lyricColumn: LinearLayout? = null
+    /** 当前演唱行是否在上行；偶数句在上（左上），奇数句在下（右下），形成从左到右、从上到下的推进 */
+    private var lyricCurOnTop = true
     /** 悬浮歌词右下角拉伸手柄 */
     private var lyricFloatHandle: View? = null
     /** 已应用到悬浮歌词的外观（true=夜间）；null 表示尚未应用 */
@@ -1298,11 +1337,18 @@ class MusicHost(
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
-        lyricFloatNext = TextView(context).apply {
-            setTextColor(0x99FFFFFF.toInt()); textSize = 14f
-            gravity = Gravity.CENTER; maxLines = 1
+        lyricFloatNext = KaraokeTextView(context).apply {
+            textSize = 14f
+            // 与主行同一套绘制逻辑：空间够时两行同字号、同配色（下一行 progress 恒为 0，
+            // 表现为"未唱"颜色），空间不够时再退回小字副行
+            progress = 0f
+            maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
+        // 两行按"阅读顺序"轮转：偶数句在上行（左上），奇数句在下行（右下），
+        // 当前行唱完就跳到另一行继续唱，同时刚唱完的那一行换成再下一句
+        lyricColumn = col
+        lyricCurOnTop = true
         col.addView(karaokeView, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         col.addView(lyricFloatNext, LinearLayout.LayoutParams(
@@ -1343,7 +1389,7 @@ class MusicHost(
         val bgAlpha = lastLyricBgAlpha * 255 / 100
         (view.background as? android.graphics.drawable.GradientDrawable)?.setColor(bgAlpha shl 24)
         karaokeView?.night = night
-        lyricFloatNext?.setTextColor(0x99FFFFFF.toInt())
+        lyricFloatNext?.night = night
         (lyricFloatHandle?.background as? android.graphics.drawable.GradientDrawable)?.setColor(0xFF00E5FF.toInt())
     }
 
@@ -1384,10 +1430,90 @@ class MusicHost(
         val view = lyricFloatView ?: return
         val lp = view.layoutParams as? android.view.WindowManager.LayoutParams ?: return
         lp.x = floatX; lp.y = floatY; lp.width = floatW; lp.height = floatH
-        // 字号随窗口高度缩放
-        karaokeView?.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, floatH * 0.30f)
-        lyricFloatNext?.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, floatH * 0.15f)
+        layoutLyricLines(floatW, floatH)
         runCatching { wm.updateViewLayout(view, lp) }
+    }
+
+    /**
+     * 按句序把"当前行"放到上行或下行：偶数句在上（左上），奇数句在下（右下）。
+     * @return 是否真的换了行（换了要重排 startAt）
+     */
+    private fun applyLyricRowOrder(curOnTop: Boolean): Boolean {
+        val col = lyricColumn ?: return false
+        val cur = karaokeView ?: return false
+        val nxt = lyricFloatNext ?: return false
+        if (curOnTop == lyricCurOnTop && col.childCount == 2) return false
+        lyricCurOnTop = curOnTop
+        col.removeAllViews()
+        val lp = { LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT) }
+        if (curOnTop) {
+            col.addView(cur, lp())
+            col.addView(nxt, lp())
+        } else {
+            col.addView(nxt, lp())
+            col.addView(cur, lp())
+        }
+        return true
+    }
+
+    /** 字幕排布用测量画笔（只量宽度，不参与绘制） */
+    private val lyricMeasurePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+
+    /**
+     * 按窗口尺寸排布歌词行：
+     *  - 空间够 → 两行同样式、左右错开：上行靠左、下行靠右；当前演唱行按句序在上下行之间
+     *    交替（偶数句左上、奇数句右下），像 CD 歌词本那样从左到右、从上到下推进；
+     *  - 空间不够 → 退回旧方案：主行大字 + 小字副行。
+     */
+    private fun layoutLyricLines(w: Int, h: Int) {
+        val cur = karaokeView ?: return
+        val nxt = lyricFloatNext ?: return
+        // 内容区宽度 = 窗口宽减去容器左右内边距（描边余量由左右 margin 兜住）
+        val contentW = (w - dp(18) - dp(30)).coerceAtLeast(1).toFloat()
+        val availH = (h - dp(8) - dp(8)).coerceAtLeast(1).toFloat()
+        val curText = cur.text?.toString().orEmpty()
+        val nextText = nxt.text?.toString().orEmpty()
+        // 单行基准字号（沿用旧观感）：窗口高度的 30%
+        val oneLineSize = h * 0.30f
+        // 两行按高度分到的字号
+        val heightSize = minOf(availH / 2f / 1.2f, oneLineSize)
+        // 左右错开：上一行靠左、下一行靠右，两侧各留 0.5 个字宽的边（同时给白天描边留余量）
+        val marginFactor = 0.5f
+        // 只要上一行能放下就用两行；下一行超宽时在右端省略（"…"），不缩字号，
+        // 保证两行字号/样式严格一致
+        var size = heightSize
+        if (nextText.isNotEmpty()) {
+            lyricMeasurePaint.textSize = size
+            val tw1 = lyricMeasurePaint.measureText(curText)
+            if (tw1 > contentW && tw1 > 0f) size *= contentW / tw1
+        }
+        val twoLine = nextText.isNotEmpty() && size >= dp(13)
+        if (twoLine) {
+            // 两行同样式：上一行靠左、下一行靠右，水平方向错开
+            cur.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, size)
+            nxt.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, size)
+            lyricMeasurePaint.textSize = size
+            val margin = marginFactor * size
+            lyricMeasurePaint.textSize = size
+            val tw1 = lyricMeasurePaint.measureText(curText)
+            val tw2 = lyricMeasurePaint.measureText(nextText)
+            // 上行永远靠左、下行永远靠右；当前行落在哪一行就由哪一行对齐
+            if (lyricCurOnTop) {
+                cur.startAt = margin
+                nxt.startAt = (contentW - margin - tw2).coerceAtLeast(margin)
+            } else {
+                nxt.startAt = margin
+                cur.startAt = (contentW - margin - tw1).coerceAtLeast(margin)
+            }
+            nxt.visibility = View.VISIBLE
+        } else {
+            cur.startAt = Float.NaN
+            nxt.startAt = Float.NaN
+            cur.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, oneLineSize)
+            nxt.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, h * 0.15f)
+            nxt.visibility = if (nextText.isEmpty()) View.GONE else View.VISIBLE
+        }
     }
 
     /**
@@ -1406,6 +1532,8 @@ class MusicHost(
         karaokeView = null
         lyricFloatNext = null
         lyricFloatHandle = null
+        lyricColumn = null
+        lyricLineKey = null
         floatNightApplied = null
         lyricFloatAttached = false
         // 悬浮歌词消失时重绘音乐栏，恢复内嵌歌词
@@ -1474,14 +1602,24 @@ class MusicHost(
             // 歌词可能在上面 createLyricFloat 触发的 renderPlaying 递归里被切歌清空，
             // 这里必须再取一次，取不到就跳过本轮（下一轮 tick 会重建）
             val cur = lyrics.getOrNull(idx) ?: return
+            // 偶数句在上行、奇数句在下行：唱完一句后"下一句"在另一行接着唱
+            val orderChanged = applyLyricRowOrder(idx % 2 == 0)
             karaokeView?.text = cur.second
             lyricFloatNext?.text = lyrics.getOrNull(idx + 1)?.second ?: ""
             updateKaraokeProgress()
+            if (orderChanged) lyricLineKey = null
         } else {
             // 无歌词：主行固定提示，副行放一句原因总结（网络失败 / 没有 metadata / App 没给歌词等）
             karaokeView?.text = "暂无歌词"
             karaokeView?.progress = 0f
             lyricFloatNext?.text = lyricReason
+        }
+        // 换行/切歌后两行文本变了，重新按实际文本决定"两行同样式"还是"单行+小字副行"
+        val lineKey = (karaokeView?.text?.toString().orEmpty()) + "\u0000" +
+            (lyricFloatNext?.text?.toString().orEmpty())
+        if (lineKey != lyricLineKey) {
+            lyricLineKey = lineKey
+            layoutLyricLines(floatW, floatH)
         }
     }
 
@@ -1832,6 +1970,9 @@ class KaraokeTextView(context: Context) : androidx.appcompat.widget.AppCompatTex
     /** 仅控制已唱扫光色：true 金色，false 宝蓝；未唱文字昼夜一致 */
     var night = true
         set(v) { if (field != v) { field = v; invalidate() } }
+    /** 文本左端起点（px）；NaN = 水平居中。用于两行歌词的"阶梯错开" */
+    var startAt = Float.NaN
+        set(v) { field = v; invalidate() }
     private val basePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
     private val sungPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
     /** 白天用的文字描边（白字 + 蓝色描边，参考车机字幕风格） */
@@ -1844,15 +1985,23 @@ class KaraokeTextView(context: Context) : androidx.appcompat.widget.AppCompatTex
         if (text.isEmpty()) return
         basePaint.textSize = textSize; basePaint.typeface = typeface
         sungPaint.textSize = textSize; sungPaint.typeface = typeface
-        // 超宽自动缩字号，保证整行显示
-        val maxW = width - paddingLeft - paddingRight
+        // 超宽处理：阶梯错开那一行用省略号收尾（保持与上一行同字号），居中的主行仍自动缩字号
+        val from = if (startAt.isNaN()) paddingLeft.toFloat() else startAt
+        val maxW = (width - paddingRight - from).coerceAtLeast(1f)
         var tw = basePaint.measureText(text)
         if (tw > maxW && tw > 0) {
-            val shrunk = textSize * maxW / tw
-            basePaint.textSize = shrunk; sungPaint.textSize = shrunk
-            tw = basePaint.measureText(text)
+            if (startAt.isNaN()) {
+                val shrunk = textSize * maxW / tw
+                basePaint.textSize = shrunk; sungPaint.textSize = shrunk
+                tw = basePaint.measureText(text)
+            } else {
+                val tp = android.text.TextPaint(basePaint)
+                text = android.text.TextUtils.ellipsize(
+                    text, tp, maxW, android.text.TextUtils.TruncateAt.END).toString()
+                tw = basePaint.measureText(text)
+            }
         }
-        val x = (width - tw) / 2f
+        val x = if (startAt.isNaN()) (width - tw) / 2f else from
         val fm = basePaint.fontMetrics
         val y = (height - (fm.descent - fm.ascent)) / 2f - fm.ascent
         if (!night) {
