@@ -13,7 +13,12 @@ import java.util.Locale
 import kotlin.concurrent.thread
 
 /**
- * 天气数据获取：基于 Open-Meteo 免费 API（无需 key），按经纬度查询当前天气 + 逐小时 + 逐日预报。
+ * 天气数据获取：**主源是车机自带的百度车载天气接口**（见 [BaiduWeatherApi]）。
+ *
+ * 车机 SIM 只放行白名单域名，公网天气源（Open-Meteo 等）通常拿不到网，
+ * 而 `vehicle.baidu.com` 是原车 DuerOS 自己在用的域名，必然放行，所以默认走它。
+ *
+ * 百度接口没有逐小时数据（`hourly` 为空列表），UI 需自行兜底。
  * 每 30 分钟自动刷新一次，结果通过回调通知 UI。
  */
 class WeatherFetcher(private val context: Context) {
@@ -57,9 +62,12 @@ class WeatherFetcher(private val context: Context) {
         val isDay: Int,                // 1=白天 0=夜晚
         val maxTemp: Float,            // 今日最高温
         val minTemp: Float,            // 今日最低温
-        val hourly: List<HourlyPoint>, // 未来 12 小时
+        val hourly: List<HourlyPoint>, // 未来 12 小时（百度源无此项，为 emptyList）
         val daily: List<DailyPoint>,   // 未来 5 天
         val alerts: List<SevereAlert>, // 重大天气预警
+        val pm25: Int = -1,            // PM2.5 数值，-1 = 无数据
+        val pm25Level: String = "",    // 空气质量等级文本（优/良/…）
+        val driverTips: String = "",   // 行车提示（百度 mind_tts.driver_tips）
     ) {
         val severe: Boolean get() = alerts.isNotEmpty()
     }
@@ -95,6 +103,9 @@ class WeatherFetcher(private val context: Context) {
     /** 刷新间隔：30 分钟 */
     private val refreshInterval = 30 * 60 * 1000L
 
+    /** 百度接口失败时是否回退到 Open-Meteo。车机 SIM 不放行公网，默认关闭；Wi-Fi 调试时可临时打开 */
+    private val ENABLE_OPEN_METEO_FALLBACK = false
+
     private val refreshRunnable = object : Runnable {
         override fun run() {
             fetch(force = true)
@@ -126,67 +137,182 @@ class WeatherFetcher(private val context: Context) {
         fetching = true
 
         thread {
+            var info: WeatherInfo? = null
             try {
-                val url = "https://api.open-meteo.com/v1/forecast" +
-                        "?latitude=$lat" +
-                        "&longitude=$lon" +
-                        "&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,wind_speed_10m,wind_direction_10m" +
-                        "&hourly=temperature_2m,weather_code,precipitation_probability" +
-                        "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,wind_speed_10m_max" +
-                        "&timezone=auto" +
-                        "&forecast_days=7"
-                val conn = URL(url).openConnection() as HttpURLConnection
-                conn.connectTimeout = 8000
-                conn.readTimeout = 8000
-                conn.requestMethod = "GET"
-                val response = conn.inputStream.bufferedReader().use { it.readText() }
-                conn.disconnect()
-
-                val json = JSONObject(response)
-                val current = json.getJSONObject("current")
-                val temp = current.getDouble("temperature_2m").toFloat()
-                val code = current.getInt("weather_code")
-                val apparent = current.optDouble("apparent_temperature", temp.toDouble()).toFloat()
-                val humidity = current.optInt("relative_humidity_2m", 0)
-                val wind = current.optDouble("wind_speed_10m", 0.0).toFloat()
-                val windDir = current.optInt("wind_direction_10m", 0)
-                val isDay = current.optInt("is_day", 1)
-
-                val hourly = parseHourly(json.optJSONObject("hourly"))
-                val daily = parseDaily(json.optJSONObject("daily"))
-
-                val maxT = daily.firstOrNull()?.maxTemp ?: temp
-                val minT = daily.firstOrNull()?.minTemp ?: temp
-                val precipSum = daily.firstOrNull()?.precipSum ?: 0f
-
-                val info = WeatherInfo(
-                    temperature = temp,
-                    apparentTemperature = apparent,
-                    humidity = humidity,
-                    windSpeed = wind,
-                    windDirection = windDir,
-                    weatherCode = code,
-                    description = codeToDescription(code),
-                    icon = codeToIcon(code),
-                    city = cityName,
-                    isDay = isDay,
-                    maxTemp = maxT,
-                    minTemp = minT,
-                    hourly = hourly,
-                    daily = daily,
-                    alerts = detectAlerts(code, maxT, minT, wind, precipSum),
-                )
-                cached = info
-                lastFetchTime = System.currentTimeMillis()
-                handler.post { onWeatherReady?.invoke(info) }
+                info = fetchFromBaidu()
             } catch (e: Exception) {
-                Log.w("NUI.Weather", "获取天气失败: ${e.message}")
-                // 有缓存时失败也不清空，界面继续显示旧数据
-                cached?.let { handler.post { onWeatherReady?.invoke(it) } }
+                Log.w("NUI.Weather", "百度天气解析失败: ${e.message}")
+            }
+            // 百度接口不可用时（接口变更 / 车机处于 Wi-Fi 环境下的异常）可选回退
+            if (info == null && ENABLE_OPEN_METEO_FALLBACK) {
+                try {
+                    info = fetchFromOpenMeteo()
+                } catch (e: Exception) {
+                    Log.w("NUI.Weather", "Open-Meteo 兜底失败: ${e.message}")
+                }
+            }
+            try {
+                val result = info
+                if (result != null) {
+                    cached = result
+                    lastFetchTime = System.currentTimeMillis()
+                    handler.post { onWeatherReady?.invoke(result) }
+                } else {
+                    // 有缓存时失败也不清空，界面继续显示旧数据
+                    cached?.let { c -> handler.post { onWeatherReady?.invoke(c) } }
+                }
             } finally {
                 fetching = false
             }
         }
+    }
+
+    // ==================== 数据源一：车机自带百度车载天气 ====================
+
+    /** 从百度车载天气接口取数据并转换成统一的 [WeatherInfo]；失败返回 null */
+    private fun fetchFromBaidu(): WeatherInfo? {
+        val w = BaiduWeatherApi.fetch(lat, lon) ?: return null
+        val code = baiduTextToWmo(w.condition)
+        val day0 = w.daily.firstOrNull()
+        val maxT = day0?.maxC ?: w.tempC
+        val minT = day0?.minC ?: w.tempC
+        val windMs = windLevelToMs(w.windLevel)
+        val hourlyNow = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+        val isDay = if (hourlyNow in 6..18) 1 else 0
+
+        val info = WeatherInfo(
+            temperature = w.tempC,
+            apparentTemperature = w.tempC,          // 百度不给体感温度，用实况温度代替
+            humidity = w.humidity,
+            windSpeed = windMs,
+            windDirection = windDirDeg(w.windDirText),
+            weatherCode = code,
+            description = w.condition.ifBlank { codeToDescription(code) },
+            icon = codeToIcon(code),
+            city = w.city.ifBlank { cityName },
+            isDay = isDay,
+            maxTemp = maxT,
+            minTemp = minT,
+            hourly = emptyList(),                   // 百度接口无逐小时预报
+            daily = w.daily.map {
+                DailyPoint(
+                    date = it.date,
+                    maxTemp = it.maxC,
+                    minTemp = it.minC,
+                    weatherCode = baiduTextToWmo(it.text),
+                    precipSum = 0f,                 // 接口不提供降水量
+                    precipProb = 0,                 // 接口不提供降水概率
+                )
+            },
+            alerts = detectAlerts(code, maxT, minT, windMs, 0f),
+            pm25 = w.pm25,
+            pm25Level = w.pm25Level,
+            driverTips = w.driverTips,
+        )
+        Log.d("NUI.Weather", "百度源 OK: ${info.city} ${info.temperature.toInt()}° ${info.description}")
+        return info
+    }
+
+    /** 百度中文天气文本 → WMO 天气代码（用于图标/动效/预警判定） */
+    private fun baiduTextToWmo(text: String): Int {
+        val t = text.trim()
+        if (t.isEmpty()) return 3
+        return when {
+            t.contains("冰雹") -> 96
+            t.contains("雷") -> 95
+            t.contains("暴雨") || t.contains("大雨") -> 65
+            t.contains("中雨") -> 63
+            t.contains("冻雨") -> 66
+            t.contains("雨") -> 61          // 小雨 / 阵雨 / 毛毛雨
+            t.contains("大雪") || t.contains("暴雪") -> 75
+            t.contains("中雪") -> 73
+            t.contains("雪") -> 71
+            t.contains("雾") || t.contains("霾") || t.contains("沙") || t.contains("尘") -> 45
+            t.contains("阴") -> 3
+            t.contains("多云") -> 2
+            t.contains("晴") -> 0
+            else -> 3
+        }
+    }
+
+    /** 风力等级 → 风速 m/s（取该级下限，与 [detectAlerts] 的 8 级=17.2m/s 阈值对齐） */
+    private fun windLevelToMs(level: Int): Float {
+        val lower = floatArrayOf(
+            0f, 0.3f, 1.6f, 3.4f, 5.5f, 8.0f, 10.8f,
+            13.9f, 17.2f, 20.8f, 24.5f, 28.5f, 32.7f
+        )
+        return lower[level.coerceIn(0, lower.size - 1)]
+    }
+
+    /** "东北风" → 45 度；匹配不到返回 0（北） */
+    private fun windDirDeg(text: String): Int {
+        val t = text.trim()
+        return when {
+            t.startsWith("东北") -> 45
+            t.startsWith("东南") -> 135
+            t.startsWith("西南") -> 225
+            t.startsWith("西北") -> 315
+            t.startsWith("东") -> 90
+            t.startsWith("南") -> 180
+            t.startsWith("西") -> 270
+            t.startsWith("北") -> 0
+            else -> 0
+        }
+    }
+
+    // ==================== 数据源二：Open-Meteo（可选兜底，默认关闭） ====================
+
+    /** 从 Open-Meteo 取数据；公网不通时会抛异常，由调用方捕获 */
+    private fun fetchFromOpenMeteo(): WeatherInfo {
+        val url = "https://api.open-meteo.com/v1/forecast" +
+                "?latitude=$lat" +
+                "&longitude=$lon" +
+                "&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,wind_speed_10m,wind_direction_10m" +
+                "&hourly=temperature_2m,weather_code,precipitation_probability" +
+                "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,wind_speed_10m_max" +
+                "&timezone=auto" +
+                "&forecast_days=7"
+        val conn = URL(url).openConnection() as HttpURLConnection
+        conn.connectTimeout = 8000
+        conn.readTimeout = 8000
+        conn.requestMethod = "GET"
+        val response = conn.inputStream.bufferedReader().use { it.readText() }
+        conn.disconnect()
+
+        val json = JSONObject(response)
+        val current = json.getJSONObject("current")
+        val temp = current.getDouble("temperature_2m").toFloat()
+        val code = current.getInt("weather_code")
+        val apparent = current.optDouble("apparent_temperature", temp.toDouble()).toFloat()
+        val humidity = current.optInt("relative_humidity_2m", 0)
+        val wind = current.optDouble("wind_speed_10m", 0.0).toFloat()
+        val windDir = current.optInt("wind_direction_10m", 0)
+        val isDay = current.optInt("is_day", 1)
+
+        val hourly = parseHourly(json.optJSONObject("hourly"))
+        val daily = parseDaily(json.optJSONObject("daily"))
+
+        val maxT = daily.firstOrNull()?.maxTemp ?: temp
+        val minT = daily.firstOrNull()?.minTemp ?: temp
+        val precipSum = daily.firstOrNull()?.precipSum ?: 0f
+
+        return WeatherInfo(
+            temperature = temp,
+            apparentTemperature = apparent,
+            humidity = humidity,
+            windSpeed = wind,
+            windDirection = windDir,
+            weatherCode = code,
+            description = codeToDescription(code),
+            icon = codeToIcon(code),
+            city = cityName,
+            isDay = isDay,
+            maxTemp = maxT,
+            minTemp = minT,
+            hourly = hourly,
+            daily = daily,
+            alerts = detectAlerts(code, maxT, minT, wind, precipSum),
+        )
     }
 
     private fun parseHourly(h: JSONObject?): List<HourlyPoint> {

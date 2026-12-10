@@ -17,6 +17,7 @@ object KeyMapConfig {
     const val ACTION_NAV_HOME = "nav_home"
     const val ACTION_NAV_COMPANY = "nav_company"
     const val ACTION_TOGGLE_DOCK = "toggle_dock"
+    const val ACTION_CLIMATE_TOGGLE = "climate_toggle"
 
     val ACTIONS = linkedMapOf(
         ACTION_MUSIC_NEXT to "音乐·下一首",
@@ -25,6 +26,7 @@ object KeyMapConfig {
         ACTION_NAV_HOME to "导航·回家",
         ACTION_NAV_COMPANY to "导航·去公司",
         ACTION_TOGGLE_DOCK to "系统·切换Dock栏",
+        ACTION_CLIMATE_TOGGLE to "空调·开关面板",
     )
 
     fun actionName(action: String): String = ACTIONS[action] ?: action

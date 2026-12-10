@@ -13,7 +13,7 @@ android {
         minSdk = 21
         targetSdk = 34
         versionCode = 100
-        versionName = "0.0.100"
+        versionName = "0.1.0"
         // ABI 由 productFlavors 拆分（arm32 / arm64），见下
     }
 

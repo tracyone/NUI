@@ -50,6 +50,8 @@ class WeatherActivity : AppCompatActivity() {
     private var alertBanner: LinearLayout? = null
     private var alertText: TextView? = null
     private var hourlyRow: LinearLayout? = null
+    private var hourlyTitle: TextView? = null
+    private var hourlyScroll: HorizontalScrollView? = null
     private var dailyCol: LinearLayout? = null
     private var tvStatus: TextView? = null
 
@@ -69,15 +71,17 @@ class WeatherActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // 窗口属性：右侧面板，宽度占除 dock 栏（96dp）外的区域，背景透明，dock 栏始终可见
+        // 窗口属性：右侧面板，宽度占除 dock 栏外的区域，背景透明，dock 栏始终可见。
+        // 面板形状（贴边直角 / 悬浮圆角）跟随桌面设置里的 Dock 形态，口径与 SettingsDialog 一致。
+        val dm = resources.displayMetrics
+        val edge = isEdgeStyle()
+        val dockRightDp = if (edge) 96f + 12 else 8f + 96f + 12
         window.apply {
             setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
             addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
             setGravity(Gravity.END or Gravity.BOTTOM)
-            val dm = resources.displayMetrics
-            val dockWidth = (96 * dm.density).toInt()
-            setLayout(dm.widthPixels - dockWidth, ViewGroup.LayoutParams.MATCH_PARENT)
+            setLayout(dm.widthPixels - (dockRightDp * dm.density).toInt(), ViewGroup.LayoutParams.MATCH_PARENT)
         }
         setContentView(buildUi())
 
@@ -94,11 +98,35 @@ class WeatherActivity : AppCompatActivity() {
 
     // ===================== UI 构建 =====================
 
+    /** 桌面 Dock 形态是"贴边"（直角）还是"悬浮"（圆角）；天气面板跟随同一设置 */
+    private fun isEdgeStyle() = UiTheme.dockStyle(this) == UiTheme.DockStyle.EDGE
+
     private fun buildUi(): View {
-        // 根布局：FrameLayout，天气内容占满窗口（窗口本身已设为右侧、宽度=屏幕-96dp）
+        val edge = isEdgeStyle()
+        val inset = if (edge) 0 else dp(8)          // 悬浮形态：四边各留 8dp，与桌面卡片一致
+        val radius = if (edge) 0f else dpf(24)      // 悬浮形态：24dp 圆角；贴边形态：直角
+
+        // 外层：只负责给内容留边距（贴边形态为 0，铺满）
+        val outer = FrameLayout(this).apply { setBackgroundColor(Color.TRANSPARENT) }
+
+        // 内层：真正的内容容器，圆角 + 裁剪（天气动画层也会被裁进圆角里）
         val root = FrameLayout(this).apply {
-            setBackgroundColor(Color.BLACK)
+            background = GradientDrawable().apply {
+                setColor(Color.BLACK)
+                cornerRadius = radius
+            }
+            clipToOutline = true
+            outlineProvider = object : android.view.ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: android.graphics.Outline) {
+                    if (radius <= 0f) outline.setRect(0, 0, view.width, view.height)
+                    else outline.setRoundRect(0, 0, view.width, view.height, radius)
+                }
+            }
         }
+        outer.addView(root, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT).apply {
+            setMargins(0, inset, inset, inset)
+        })
 
         // 全屏特效背景
         surface = WeatherSurfaceView(this)
@@ -129,7 +157,7 @@ class WeatherActivity : AppCompatActivity() {
 
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(12))
+            setPadding(dp(28), dp(18), dp(28), dp(18))
         }
         root.addView(column, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
@@ -137,11 +165,11 @@ class WeatherActivity : AppCompatActivity() {
         column.addView(buildTopBar())
         column.addView(buildAlertBanner())
         column.addView(buildCurrent(), LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, 0, 0.9f))
+            LinearLayout.LayoutParams.MATCH_PARENT, 0, 0.85f))
         column.addView(buildForecast(), LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, 0, 1.1f))
+            LinearLayout.LayoutParams.MATCH_PARENT, 0, 1.15f))
 
-        return root
+        return outer
     }
 
     private fun textView(
@@ -164,8 +192,8 @@ class WeatherActivity : AppCompatActivity() {
         ImageButton(this).apply {
             setImageResource(iconRes)
             contentDescription = contentDesc
-            background = roundedBg(0x33000000.toInt(), dp(14))
-            setPadding(dp(10), dp(10), dp(10), dp(10))
+            background = roundedBg(0x33000000.toInt(), dp(16))
+            setPadding(dp(12), dp(12), dp(12), dp(12))
             setOnClickListener { onClick() }
         }
 
@@ -182,29 +210,29 @@ class WeatherActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_VERTICAL
         }
         bar.addView(topButton(R.drawable.ic_back, "返回") { finish() },
-            LinearLayout.LayoutParams(dp(44), dp(44)))
+            LinearLayout.LayoutParams(dp(52), dp(52)))
 
         val loc = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14), 0, 0, 0)
+            setPadding(dp(16), 0, 0, 0)
         }
-        tvCity = textView("定位中…", 22f, bold = true)
-        tvDate = textView("", 13f, 0xCCFFFFFF.toInt())
+        tvCity = textView("定位中…", 26f, bold = true)
+        tvDate = textView("", 15f, 0xCCFFFFFF.toInt())
         loc.addView(tvCity)
         loc.addView(tvDate, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(2) })
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(3) })
         bar.addView(loc, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
         // 语音播报按钮：文字圆角按钮
         val voiceBtn = TextView(this).apply {
             text = "🔊 播报"
-            textSize = 16f
+            textSize = 18f
             setTextColor(Color.WHITE)
             typeface = android.graphics.Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            setPadding(dp(16), dp(10), dp(16), dp(10))
-            background = roundedBg(0x33000000.toInt(), dp(22))
+            setPadding(dp(20), dp(12), dp(20), dp(12))
+            background = roundedBg(0x33000000.toInt(), dp(24))
             setOnClickListener { replayVoice() }
         }
         bar.addView(voiceBtn)
@@ -215,14 +243,14 @@ class WeatherActivity : AppCompatActivity() {
         val banner = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14), dp(8), dp(14), dp(8))
-            background = roundedBg(0xCCB3261E.toInt(), dp(14))
+            setPadding(dp(18), dp(12), dp(18), dp(12))
+            background = roundedBg(0xCCB3261E.toInt(), dp(16))
             visibility = View.GONE
         }
-        val tag = textView("⚠", 18f, bold = true)
+        val tag = textView("⚠", 22f, bold = true)
         banner.addView(tag)
-        alertText = textView("", 15f, bold = true).apply {
-            setPadding(dp(10), 0, 0, 0)
+        alertText = textView("", 17f, bold = true).apply {
+            setPadding(dp(12), 0, 0, 0)
         }
         banner.addView(alertText, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
@@ -234,40 +262,50 @@ class WeatherActivity : AppCompatActivity() {
     }
 
     private fun buildCurrent(): LinearLayout {
+        // 实况区加一层淡色底 + 文字投影：云/雨粒子飘过时白字不会糊在白云里
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
+            setPadding(dp(24), dp(20), dp(24), dp(20))
+            background = roundedBg(0x260B1426, dp(28))
         }
-        tvTemp = textView("--°", 88f, bold = true, gravity = Gravity.CENTER)
-        tvDesc = textView("正在获取天气…", 28f, gravity = Gravity.CENTER).apply {
+        tvTemp = textView("--°", 104f, bold = true, gravity = Gravity.CENTER).apply {
+            setShadowLayer(dp(10).toFloat(), 0f, dp(3).toFloat(), 0x77000000)
+        }
+        tvDesc = textView("正在获取天气…", 34f, gravity = Gravity.CENTER).apply {
             setTextColor(0xF2FFFFFF.toInt())
+            setShadowLayer(dp(8).toFloat(), 0f, dp(2).toFloat(), 0x77000000)
         }
-        tvMeta = textView("", 16f, 0xCCFFFFFF.toInt(), gravity = Gravity.CENTER)
-        tvStatus = textView("首次获取成功后将自动语音播报天气", 12f, 0x99FFFFFF.toInt(), gravity = Gravity.CENTER)
+        tvMeta = textView("", 19f, 0xE6FFFFFF.toInt(), gravity = Gravity.CENTER).apply {
+            setShadowLayer(dp(6).toFloat(), 0f, dp(2).toFloat(), 0x77000000)
+        }
+        tvStatus = textView("首次获取成功后将自动语音播报天气", 14f, 0x99FFFFFF.toInt(), gravity = Gravity.CENTER)
 
         box.addView(tvTemp)
         box.addView(tvDesc, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(2) })
-        box.addView(tvMeta, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
-        box.addView(tvStatus, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4) })
+        box.addView(tvMeta, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) })
+        box.addView(tvStatus, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
         return box
     }
 
     private fun buildForecast(): LinearLayout {
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(8), dp(14), dp(6))
+            setPadding(dp(20), dp(14), dp(20), dp(12))
             background = roundedBg(0x4D0B1426.toInt(), dp(20))
         }
 
-        val title = textView("逐小时预报", 13f, 0xCCFFFFFF.toInt())
+        val title = textView("逐小时预报", 17f, 0xE6FFFFFF.toInt(), bold = true)
+        hourlyTitle = title
         panel.addView(title)
 
         val scroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
         }
+        hourlyScroll = scroll
         val hRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
         }
@@ -275,17 +313,17 @@ class WeatherActivity : AppCompatActivity() {
         scroll.addView(hRow, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT))
         panel.addView(scroll, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(5) })
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) })
 
-        val title2 = textView("未来 5 天", 13f, 0xCCFFFFFF.toInt())
+        val title2 = textView("未来 5 天", 17f, 0xE6FFFFFF.toInt(), bold = true)
         panel.addView(title2, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(7) })
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(16) })
 
         dailyCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
         panel.addView(dailyCol, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(2) })
+            LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f).apply { topMargin = dp(6) })
 
         return panel
     }
@@ -293,19 +331,27 @@ class WeatherActivity : AppCompatActivity() {
     private fun renderHourly(info: WeatherFetcher.WeatherInfo) {
         val row = hourlyRow ?: return
         row.removeAllViews()
+        // 车机百度车载接口不提供逐小时数据：整块隐藏，免得留一大片空面板
+        if (info.hourly.isEmpty()) {
+            hourlyTitle?.visibility = View.GONE
+            hourlyScroll?.visibility = View.GONE
+            return
+        }
+        hourlyTitle?.visibility = View.VISIBLE
+        hourlyScroll?.visibility = View.VISIBLE
         info.hourly.take(12).forEach { p ->
             val item = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
-                setPadding(dp(7), dp(3), dp(7), dp(3))
+                setPadding(dp(12), dp(6), dp(12), dp(6))
             }
-            item.addView(textView(p.time, 11f, 0xCCFFFFFF.toInt(), gravity = Gravity.CENTER))
-            item.addView(textView(weatherFetcher.codeToIcon(p.weatherCode), 16f, gravity = Gravity.CENTER),
+            item.addView(textView(p.time, 15f, 0xD9FFFFFF.toInt(), gravity = Gravity.CENTER))
+            item.addView(textView(weatherFetcher.codeToIcon(p.weatherCode), 26f, gravity = Gravity.CENTER),
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(2) })
-            item.addView(textView("${p.temperature.toInt()}°", 13f, bold = true, gravity = Gravity.CENTER),
+            item.addView(textView("${p.temperature.toInt()}°", 19f, bold = true, gravity = Gravity.CENTER),
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(2) })
             if (p.precipProb >= 30) {
-                item.addView(textView("${p.precipProb}%", 9f, 0xFF9AD6FF.toInt(), gravity = Gravity.CENTER),
+                item.addView(textView("${p.precipProb}%", 12f, 0xFF9AD6FF.toInt(), gravity = Gravity.CENTER),
                     LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(1) })
             }
             row.addView(item)
@@ -322,21 +368,26 @@ class WeatherActivity : AppCompatActivity() {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
-            val day = textView(label, 13f, bold = index == 0)
-            row.addView(day, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.2f))
+            // 左对齐成一列：日期 → 图标 → 降水概率，温度靠右；中间留白用 weight 撑开
+            val day = textView(label, 19f, bold = index == 0)
+            row.addView(day, LinearLayout.LayoutParams(dp(96), LinearLayout.LayoutParams.WRAP_CONTENT))
 
-            val icon = textView(weatherFetcher.codeToIcon(d.weatherCode), 14f, gravity = Gravity.CENTER)
-            row.addView(icon, LinearLayout.LayoutParams(dp(30), LinearLayout.LayoutParams.WRAP_CONTENT))
+            val icon = textView(weatherFetcher.codeToIcon(d.weatherCode), 24f, gravity = Gravity.CENTER)
+            row.addView(icon, LinearLayout.LayoutParams(dp(46), LinearLayout.LayoutParams.WRAP_CONTENT))
 
-            val prob = textView(if (d.precipProb >= 30) "${d.precipProb}%" else "", 12f, 0xFF9AD6FF.toInt())
-            row.addView(prob, LinearLayout.LayoutParams(dp(38), LinearLayout.LayoutParams.WRAP_CONTENT))
+            val prob = textView(if (d.precipProb >= 30) "${d.precipProb}%" else "", 15f, 0xFF9AD6FF.toInt())
+            row.addView(prob, LinearLayout.LayoutParams(dp(56), LinearLayout.LayoutParams.WRAP_CONTENT))
 
-            val temps = textView("${d.minTemp.toInt()}° / ${d.maxTemp.toInt()}°", 13f, bold = index == 0, gravity = Gravity.END)
-            row.addView(temps, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+
+            val temps = textView("${d.minTemp.toInt()}° / ${d.maxTemp.toInt()}°", 19f, bold = index == 0, gravity = Gravity.END)
+            row.addView(temps, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
             row.gravity = Gravity.CENTER_VERTICAL
+            // 行高按权重均分剩余空间，5 行铺满面板，不会在底部堆一大片空白
             col.addView(row, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(2) })
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         }
     }
 
@@ -354,7 +405,8 @@ class WeatherActivity : AppCompatActivity() {
         tvTemp?.text = "${info.temperature.toInt()}°"
         tvDesc?.text = "${info.icon}  ${info.description}"
         val windDir = weatherFetcher.windDirectionText(info.windDirection)
-        tvMeta?.text = "体感 ${info.apparentTemperature.toInt()}°   ·   湿度 ${info.humidity}%   ·   ${windDir}风 ${windLevel(info.windSpeed)}级"
+        val pmText = if (info.pm25 >= 0) "   ·   PM2.5 ${info.pm25} ${info.pm25Level}" else ""
+        tvMeta?.text = "体感 ${info.apparentTemperature.toInt()}°   ·   湿度 ${info.humidity}%   ·   ${windDir}风 ${windLevel(info.windSpeed)}级$pmText"
         tvStatus?.text = if (info.severe) "检测到 ${info.alerts.size} 项天气预警" else "天气正常 · 无预警"
         tvStatus?.setTextColor(if (info.severe) 0xFFFFD0B0.toInt() else 0x99FFFFFF.toInt())
 

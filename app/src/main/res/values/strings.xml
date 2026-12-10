@@ -111,11 +111,20 @@
 
     <!-- 语音助手唤醒感知（无障碍） -->
     <string name="voice_accessibility_label">NUI 语音感知</string>
-    <string name="voice_accessibility_desc">检测车机语音助手界面是否弹出，弹出时临时收起高德悬浮地图，避免遮挡语音界面。不读取屏幕内容。</string>
+    <string name="voice_accessibility_desc">检测车机语音助手界面是否弹出：弹出时收起高德悬浮地图、暂停音乐，并读取语音界面上识别出的指令文字（仅用于执行导航、打开应用）。只读取车机语音助手（com.baidu.che.codriver）自己的窗口，不读取其它应用内容。</string>
     <string name="voice_hide_float_title">语音唤醒时隐藏悬浮地图</string>
     <string name="voice_hide_float_desc">语音助手弹出时收起高德浮窗，语音结束后自动恢复</string>
     <string name="voice_access_service_title">NUI 语音感知服务</string>
     <string name="voice_access_service_on">已开启</string>
     <string name="voice_access_service_off">去开启</string>
     <string name="voice_access_service_desc">需要在系统无障碍设置里启用「NUI 语音感知」，否则无法感知语音唤醒</string>
+    <string name="voice_commands_title">语音指令</string>
+    <string name="voice_commands_desc">解析语音界面文字：导航到XX、导航回家/公司、打开XX应用</string>
+    <string name="voice_debug_title">调试：无障碍最近读到的文字</string>
+    <string name="voice_debug_empty">（还没有读到文字）</string>
+    <string name="voice_debug_hint">每次语音界面文字变化都会刷新，用来排查指令为什么没被识别</string>
+    <string name="voice_commands_off_hint">开启「语音指令」并启用上面的无障碍服务后才生效</string>
+    <string name="climate_app_name">空调</string>
+    <string name="climate_open_failed">未找到空调面板，本车机可能不支持</string>
+    <string name="climate_close_needs_accessibility">关闭空调需要开启「NUI 语音感知」无障碍服务</string>
 </resources>

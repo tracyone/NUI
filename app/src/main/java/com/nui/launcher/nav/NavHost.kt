@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.net.Uri
+import android.util.Log
 import android.view.View
 import android.widget.EditText
 import android.widget.ImageView
@@ -56,8 +57,30 @@ class NavHost(
         val iconRes: Int,
     )
 
+    /** 播报"正在发起回家的导航"这一类文案时，记下到底是谁调进来的（排查误触发） */
+    private fun caller(): String {
+        val st = Throwable().stackTrace
+        return st.drop(1).take(4).joinToString(" < ") { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }
+    }
+
     private lateinit var homeBtn: NavBtn
     private lateinit var companyBtn: NavBtn
+
+    /** 语音「导航到XX」：10023 搜索 → 10038 直接导航；失败退回结果列表页 */
+    private val amapKeywordNav by lazy {
+        AmapKeywordNav(
+            context = context,
+            handler = handler,
+            onNavigating = { name ->
+                NuiTts(context).speak("开始为您导航到$name")
+                NuiToast.show(context, "开始导航至$name", Toast.LENGTH_SHORT)
+                returnToNui(1200L)
+            },
+            onFailed = { kw ->
+                NuiToast.show(context, "没能确认「$kw」导航是否开始，请在导航中查看", Toast.LENGTH_LONG)
+            },
+        )
+    }
 
     fun start() {
         homeBtn = NavBtn(
@@ -74,19 +97,62 @@ class NavHost(
         )
         bind(homeBtn)
         bind(companyBtn)
+        amapKeywordNav.start()
+    }
+
+    /** 页面销毁时注销广播：MainActivity 实例可能被回收重建，漏注销会让一个广播被处理多次
+     *  （实测症状：一次语音导航触发两遍 10038、两遍"退回结果列表"）。 */
+    fun stop() {
+        amapKeywordNav.stop()
     }
 
     /** 一键回家（按钮/方向盘共用）：有坐标走坐标导航，无坐标走 naviSpecial */
     fun naviHome() {
+        Log.i(TAG, "naviHome() 调用者=${caller()}")
         NuiTts(context).speak("正在发起回家的导航")
         loadTarget(KEY_HOME)?.let { startNavigation(it) } ?: naviSpecial(DEST_HOME)
     }
 
     /** 一键去公司（按钮/方向盘共用） */
     fun naviCompany() {
+        Log.i(TAG, "naviCompany() 调用者=${caller()}")
         NuiTts(context).speak("正在发起往公司的导航")
         loadTarget(KEY_COMPANY)?.let { startNavigation(it) } ?: naviSpecial(DEST_COMPANY)
     }
+
+    /**
+     * 关键词导航（语音指令「导航到XX」使用）。
+     *
+     * 高德：10023 关键字搜索拿坐标 → 10038 传入终点直接导航（AmapKeywordNav），
+     * 确认进入导航态后自动回桌面 page0；搜索无结果/无响应才退回结果列表页。
+     */
+    fun naviKeyword(keyword: String) {
+        val kw = keyword.trim()
+        if (kw.isEmpty()) return
+        val app = preferredApp()
+        if (!installedApp(app)) {
+            NuiToast.show(context, "未安装 ${mapAppName(app)}", Toast.LENGTH_LONG)
+            return
+        }
+        if (app == APP_BAIDU) {
+            val uri = "baidumap://map/place/search?query=${Uri.encode(kw)}&src=com.nui.launcher"
+            val i = Intent(Intent.ACTION_VIEW, Uri.parse(uri))
+                .setPackage(APP_BAIDU)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (runCatching { context.startActivity(i) }.isSuccess) {
+                NuiToast.show(context, "正在搜索 $kw", Toast.LENGTH_SHORT)
+            } else {
+                launchApp(APP_BAIDU)
+            }
+            return
+        }
+        // 高德：10023 关键字搜索拿坐标 → 10038 传入终点直接导航（见 AmapKeywordNav）
+        NuiTts(context).speak("正在为您搜索$kw")
+        NuiToast.show(context, "正在识别目的地…", Toast.LENGTH_SHORT)
+        amapKeywordNav.navigate(kw)
+    }
+
+
 
     /** 绑定按钮：有坐标→10007 广播导航；无坐标→navi2SpecialDest?dest=home/crop 一键导航。 */
     private fun bind(b: NavBtn) {
@@ -186,9 +252,12 @@ class NavHost(
      *  导航卡/悬浮地图都在桌面页，停在负一屏看不到导航状态。 */
     private fun returnToNui(delayMs: Long) {
         handler.postDelayed({
-            val back = Intent().apply {
-                setClassName(context, "com.nui.launcher.MainActivity")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+            // 用 HOME intent 把已有 home task 带到前台（同 MapHost.goBackToNui）：
+            // 显式 Intent(context, MainActivity) + NEW_TASK 从外部 task 启动会重建实例。
+            val back = Intent(Intent.ACTION_MAIN).apply {
+                addCategory(Intent.CATEGORY_HOME)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                setPackage(context.packageName)   // 限定本包，避免拉起系统桌面/另一套 NUI
                 putExtra(EXTRA_BACK_DESKTOP, true)
             }
             runCatching { context.startActivity(back) }
@@ -395,6 +464,8 @@ class NavHost(
     companion object {
         /** 返回 NUI 时强制切到桌面页（负一屏发起导航后返回必须落在桌面页） */
         const val EXTRA_BACK_DESKTOP = "nui_back_desktop"
+
+        private const val TAG = "NUI.Nav"
         private const val PREFS = "nui_nav"
         private const val KEY_HOME = "home"
         private const val KEY_COMPANY = "company"

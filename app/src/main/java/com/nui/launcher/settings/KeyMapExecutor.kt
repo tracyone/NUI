@@ -2,6 +2,7 @@ package com.nui.launcher.settings
 
 import android.content.Context
 import com.nui.launcher.UiTheme
+import com.nui.launcher.climate.ClimateHost
 import com.nui.launcher.music.MusicHost
 import com.nui.launcher.nav.NavHost
 import com.nui.launcher.video.VideoHost
@@ -16,6 +17,7 @@ object KeyMapExecutor {
         nav: NavHost?,
         video: VideoHost? = null,
         onSystemDockToggle: (() -> Unit)? = null,
+        onClimateToggle: (() -> Unit)? = null,
     ): Boolean {
         val rec = KeyMapConfig.load(context).firstOrNull { it.keyCode == keyCode } ?: return false
         when (rec.action) {
@@ -29,6 +31,9 @@ object KeyMapExecutor {
                 if (video != null && video.isActive()) video.togglePlay() else music?.onPlayPressed()
             KeyMapConfig.ACTION_NAV_HOME -> nav?.naviHome()
             KeyMapConfig.ACTION_NAV_COMPANY -> nav?.naviCompany()
+            // 空调：面板在前台就关，否则拉起（关不掉时会提示需要无障碍服务）
+            KeyMapConfig.ACTION_CLIMATE_TOGGLE ->
+                onClimateToggle?.invoke() ?: ClimateHost.toggleWithFeedback(context)
             KeyMapConfig.ACTION_TOGGLE_DOCK -> {
                 UiTheme.setShowSystemDock(context, !UiTheme.showSystemDock(context))
                 onSystemDockToggle?.invoke()

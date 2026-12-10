@@ -92,6 +92,14 @@ private object NuiTtsCore {
     @Volatile
     private var sysPending: String? = null
 
+    /** pending 入队时刻：引擎绑定慢时，几秒前的旧话再播出来会驴唇不对马嘴
+     *  （典型症状：地名导航时嘴里说的是上一次"正在发起回家的导航"），超时直接丢弃 */
+    @Volatile
+    private var sysPendingAt = 0L
+
+    /** pending 有效期：超过就不播 */
+    private const val PENDING_TTL_MS = 8000L
+
     @Volatile
     private var sysInitFailed = false
 
@@ -135,14 +143,17 @@ private object NuiTtsCore {
     // ---------- 对外接口 ----------
 
     fun speak(text: String) {
+        Log.i(TAG, "speak: $text")
         val t = sysTts
         if (t == null) {
             sysPending = text
+            sysPendingAt = SystemClock.elapsedRealtime()
             handler.post { initSystemTts() }
             return
         }
         if (!sysReady) {
             sysPending = text
+            sysPendingAt = SystemClock.elapsedRealtime()
             return
         }
         sysPending = null
@@ -229,7 +240,12 @@ private object NuiTtsCore {
                     }
                     sysPending?.let { p ->
                         sysPending = null
-                        speakWithSystem(t, p)
+                        val age = SystemClock.elapsedRealtime() - sysPendingAt
+                        if (age <= PENDING_TTL_MS) {
+                            speakWithSystem(t, p)
+                        } else {
+                            Log.w(TAG, "丢弃过期播报(${age}ms): $p")
+                        }
                     }
                 } else {
                     Log.w(TAG, "系统语音初始化失败: $status")

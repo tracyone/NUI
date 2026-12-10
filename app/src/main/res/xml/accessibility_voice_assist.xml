@@ -1,12 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    语音助手唤醒感知：只监听窗口变化（包名/类名），不读取屏幕文字内容。
+    语音助手感知：监听窗口变化（包名/类名）判断语音界面是否弹出，并读取语音界面上的文字
+    （车机语音助手会把识别结果显示在自己的界面里），用于执行"导航到…""打开…"这类指令。
+    只读语音助手包名 com.baidu.che.codriver 的窗口，不读其它应用内容。
     notificationTimeout 取 100ms，保证语音窗口一出现就能收到事件，尽快让悬浮地图让位。
 -->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
     android:accessibilityFeedbackType="feedbackGeneric"
-    android:accessibilityFlags="flagDefault"
-    android:canRetrieveWindowContent="false"
+    android:accessibilityFlags="flagDefault|flagRetrieveInteractiveWindows|flagRequestFilterKeyEvents"
+    android:canRetrieveWindowContent="true"
+    android:canRequestFilterKeyEvents="true"
     android:description="@string/voice_accessibility_desc"
     android:notificationTimeout="100" />

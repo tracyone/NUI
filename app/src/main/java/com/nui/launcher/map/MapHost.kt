@@ -414,9 +414,27 @@ class MapHost(
         }
         // 高德启动耗时不定：慢设备（如 32 位模拟器）上地图绘制完成可能晚于返回时刻，
         // 其绘制/初始化完成后会抢回前台。故首次返回后若被抢回，再补发一次夺回桌面。
-        container.postDelayed({ goBackToNui(src, restoreFloat = true) }, delayMs)
-        container.postDelayed({ goBackToNui(src, restoreFloat = false) }, delayMs + 2500L)
+        val back1 = Runnable { goBackToNui(src, restoreFloat = true) }
+        val back2 = Runnable { goBackToNui(src, restoreFloat = false) }
+        autoBackTasks = listOf(back1, back2)
+        container.postDelayed(back1, delayMs)
+        container.postDelayed(back2, delayMs + 2500L)
         return true
+    }
+
+    /** 自动启动地图的"回桌面"定时任务（语音指令要打开别的应用/导航时先取消，避免把应用顶掉） */
+    private var autoBackTasks: List<Runnable> = emptyList()
+
+    /** 取消尚未执行的"自动返回桌面"（不影响已经发出的那一次） */
+    fun cancelAutoReturnHome() {
+        if (autoBackTasks.isEmpty() && !autoReturnPending) return
+        autoBackTasks.forEach { container.removeCallbacks(it) }
+        autoBackTasks = emptyList()
+        if (autoReturnPending) {
+            autoReturnPending = false
+            onAutoReturnDone?.invoke()
+            Log.d(TAG, "cancelAutoReturnHome")
+        }
     }
 
     /** 回桌面：发 HOME intent 把已有的 home task（singleTask 的 MainActivity）带到前台，走 onNewIntent。

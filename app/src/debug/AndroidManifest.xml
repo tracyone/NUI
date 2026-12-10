@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- 仅 debug 变体：给 adb 调试键位映射/空调开关用，release 包里不存在 -->
+    <application>
+        <receiver
+            android:name=".DebugHookReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.nui.launcher.DEBUG" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

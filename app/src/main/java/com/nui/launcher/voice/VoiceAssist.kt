@@ -16,6 +16,7 @@ object VoiceAssist {
 
     private const val PREFS = "nui_voice_assist"
     private const val KEY_ENABLED = "hide_float_on_voice"
+    private const val KEY_COMMANDS = "voice_commands"
 
     /** 车机语音助手包名（百度 CoDriver），实测语音窗口来自该包 */
     const val VOICE_PACKAGE = "com.baidu.che.codriver"
@@ -28,6 +29,13 @@ object VoiceAssist {
 
     fun setEnabled(context: Context, value: Boolean) {
         prefs(context).edit().putBoolean(KEY_ENABLED, value).apply()
+    }
+
+    /** 是否解析语音界面文字并执行指令（导航 / 打开应用，默认开） */
+    fun commandEnabled(context: Context): Boolean = prefs(context).getBoolean(KEY_COMMANDS, true)
+
+    fun setCommandEnabled(context: Context, value: Boolean) {
+        prefs(context).edit().putBoolean(KEY_COMMANDS, value).apply()
     }
 
     /** 判断某个窗口是否属于语音助手 */

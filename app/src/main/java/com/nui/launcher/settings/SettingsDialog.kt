@@ -33,6 +33,10 @@ import com.nui.launcher.voice.NuiTts
 /** 桌面设置：右侧滑入面板（CarPlay 风格，dock 栏始终可见） */
 class SettingsDialog(context: Context) : Dialog(context) {
 
+    companion object {
+        private val UI_HANDLER = android.os.Handler(android.os.Looper.getMainLooper())
+    }
+
     private lateinit var recordList: LinearLayout
     private lateinit var seekLyricAlpha: SeekBar
     private lateinit var tvLyricAlphaValue: TextView
@@ -328,7 +332,9 @@ class SettingsDialog(context: Context) : Dialog(context) {
             renderVoiceAssist()
         }
         findViewById<View>(R.id.optVoiceAccessService).setOnClickListener {
-            if (!com.nui.launcher.voice.VoiceAssist.enabled(context)) {
+            if (!com.nui.launcher.voice.VoiceAssist.enabled(context) &&
+                !com.nui.launcher.voice.VoiceAssist.commandEnabled(context)
+            ) {
                 Toast.makeText(context, R.string.voice_hide_float_desc, Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
@@ -336,6 +342,14 @@ class SettingsDialog(context: Context) : Dialog(context) {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             runCatching { context.startActivity(intent) }
                 .onFailure { Toast.makeText(context, "无法打开系统无障碍设置", Toast.LENGTH_SHORT).show() }
+        }
+        // 语音指令：解析语音界面文字（导航 / 打开应用）
+        findViewById<View>(R.id.optVoiceCommands).setOnClickListener {
+            com.nui.launcher.voice.VoiceAssist.setCommandEnabled(
+                context,
+                !com.nui.launcher.voice.VoiceAssist.commandEnabled(context),
+            )
+            renderVoiceAssist()
         }
         renderVoiceAssist()
         renderMap()
@@ -567,7 +581,41 @@ class SettingsDialog(context: Context) : Dialog(context) {
         }
         if (index == 5) renderApps()
         // 语音页：每次进入刷新无障碍服务状态（用户可能刚从系统设置里打开/关闭）
-        if (index == 4) renderVoiceAssist()
+        if (index == 4) {
+            renderVoiceAssist()
+            startVoiceDebugLoop()
+        } else {
+            stopVoiceDebugLoop()
+        }
+    }
+
+    /**
+     * 调试文字定时刷新。
+     * 注意：selectTab() 在构造阶段就会被调用，此时实例属性还没初始化，
+     * 所以 Handler 放在伴生对象（类加载时初始化），停止用世代号而不是 removeCallbacks。
+     */
+    private var voiceDebugGeneration = 0
+
+    private fun startVoiceDebugLoop() {
+        voiceDebugGeneration++
+        val gen = voiceDebugGeneration
+        val step = object : Runnable {
+            override fun run() {
+                if (gen != voiceDebugGeneration || !isShowing || currentTab != 4) return
+                renderVoiceDebug()
+                UI_HANDLER.postDelayed(this, 600L)
+            }
+        }
+        UI_HANDLER.post(step)
+    }
+
+    private fun stopVoiceDebugLoop() {
+        voiceDebugGeneration++
+    }
+
+    override fun dismiss() {
+        stopVoiceDebugLoop()
+        super.dismiss()
     }
 
     /** 应用管理：列出已隐藏的应用 */
@@ -898,11 +946,27 @@ class SettingsDialog(context: Context) : Dialog(context) {
     }
 
     /** 语音感知：隐藏悬浮地图开关 + 无障碍服务是否已开启 */
+    /** 调试：无障碍最近读到的文字（停在「声音」页时定时刷新） */
+    private fun renderVoiceDebug() {
+        val tv = findViewById<TextView>(R.id.tvVoiceLastText) ?: return
+        val text = com.nui.launcher.voice.VoiceAssistBus.lastVoiceText
+        val at = com.nui.launcher.voice.VoiceAssistBus.lastVoiceTextAt
+        tv.text = if (text.isNullOrBlank()) {
+            context.getString(R.string.voice_debug_empty)
+        } else {
+            val time = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault())
+                .format(java.util.Date(at))
+            "$time\n${text.trim()}"
+        }
+    }
+
     private fun renderVoiceAssist() {
         val enabled = com.nui.launcher.voice.VoiceAssist.enabled(context)
+        val commands = com.nui.launcher.voice.VoiceAssist.commandEnabled(context)
         val serviceOn = com.nui.launcher.voice.VoiceAssist.isServiceEnabled(context)
         findViewById<View>(R.id.checkVoiceHideFloat).visibility = if (enabled) View.VISIBLE else View.GONE
         findViewById<View>(R.id.optVoiceHideFloat).alpha = 1f
+        findViewById<View>(R.id.checkVoiceCommands).visibility = if (commands) View.VISIBLE else View.GONE
         val state = findViewById<TextView>(R.id.tvVoiceAccessState)
         state.text = context.getString(
             if (serviceOn) R.string.voice_access_service_on else R.string.voice_access_service_off,

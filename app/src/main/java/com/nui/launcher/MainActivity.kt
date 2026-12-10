@@ -77,6 +77,11 @@ class MainActivity : AppCompatActivity() {
      */
     private val voiceAssistListener = VoiceAssistBus.Listener { active -> onVoiceAssistChanged(active) }
 
+    /** 语音界面里读到的指令（导航到XX / 回家 / 打开XX），在无障碍服务线程回调，切到主线程执行 */
+    private val voiceCommandListener = VoiceAssistBus.CommandListener { command ->
+        runOnUiThread { executeVoiceCommand(command) }
+    }
+
     /** 桌面天气动画每次展示时长（毫秒），展示结束后淡出隐藏 */
     private val weatherLayerShowMs = 20_000L
     private val mapSources by lazy { MapSources.build(this) }
@@ -202,6 +207,7 @@ class MainActivity : AppCompatActivity() {
     private var clockBaseTimeSp = 0f
     private var clockBaseDateSp = 0f
     private var clockBaseLunarSp = 0f
+    private var clockBaseWeatherSp = 0f
     /** 负一屏横条播放进度刷新（每秒一次，仅在负一屏可见时更新） */
     private val minusProgressHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var minusProgressTick: Runnable? = null
@@ -234,6 +240,12 @@ class MainActivity : AppCompatActivity() {
     private var pageBeforeLaunch = 0
 
     companion object {
+
+        /** 语音命令进程级去重（见 lastVoiceCmdSt 注释） */
+        private object St {
+            var lastCmd: String? = null
+            var lastCmdAt = 0L
+        }
         /** 天气全屏动画是否已展示过（进程级静态变量，Activity 重建不重置） */
         private var weatherLayerShown = false
         /** 上次天气预警 key 集合（用于检测新出现的重大天气变化） */
@@ -379,12 +391,15 @@ class MainActivity : AppCompatActivity() {
         minusBar = v.findViewById(R.id.minusBar)
         minusBtnPlay = v.findViewById(R.id.btnMinusPlay)
         minusBigClock = v.findViewById(R.id.minusBigClock)
+        // 页面晚于天气回调建立时（如重建）直接用缓存天气补一次
+        if (::weatherFetcher.isInitialized) updateMinusWeather(weatherFetcher.current)
         // 记录 XML 原始字号（缩放以此为基准，避免反复绑定时叠加）
         if (clockBaseTimeSp <= 0f) {
             val sd = resources.displayMetrics.scaledDensity
             clockBaseTimeSp = v.findViewById<TextView>(R.id.minusBigTime)?.textSize?.div(sd) ?: 0f
             clockBaseDateSp = v.findViewById<TextView>(R.id.minusBigDate)?.textSize?.div(sd) ?: 0f
             clockBaseLunarSp = v.findViewById<TextView>(R.id.minusLunar)?.textSize?.div(sd) ?: 0f
+            clockBaseWeatherSp = v.findViewById<TextView>(R.id.minusBigWeather)?.textSize?.div(sd) ?: 0f
         }
         // 音乐控制按钮
         v.findViewById<View>(R.id.btnMinusPrev).setOnClickListener {
@@ -1081,6 +1096,10 @@ class MainActivity : AppCompatActivity() {
             ?.setTextSize(TypedValue.COMPLEX_UNIT_SP, clockBaseDateSp * s)
         clock.findViewById<TextView>(R.id.minusLunar)
             ?.setTextSize(TypedValue.COMPLEX_UNIT_SP, clockBaseLunarSp * s)
+        if (clockBaseWeatherSp > 0f) {
+            clock.findViewById<TextView>(R.id.minusBigWeather)
+                ?.setTextSize(TypedValue.COMPLEX_UNIT_SP, clockBaseWeatherSp * s)
+        }
         clockScale = s
     }
 
@@ -1138,7 +1157,8 @@ class MainActivity : AppCompatActivity() {
         val timeTv = minusBigClock?.findViewById<TextView>(R.id.minusBigTime)
         val dateTv = minusBigClock?.findViewById<TextView>(R.id.minusBigDate)
         val lunarTv = minusBigClock?.findViewById<TextView>(R.id.minusLunar)
-        for (tv in listOfNotNull(timeTv, dateTv, lunarTv)) {
+        val weatherTv = minusBigClock?.findViewById<TextView>(R.id.minusBigWeather)
+        for (tv in listOfNotNull(timeTv, dateTv, lunarTv, weatherTv)) {
             val p: android.graphics.Paint = tv.paint
             p.strokeWidth = if (tv === timeTv) 3f else 2f
             p.style = android.graphics.Paint.Style.FILL_AND_STROKE
@@ -1152,6 +1172,28 @@ class MainActivity : AppCompatActivity() {
             tv.setShadowLayer(6f, 0f, 2f, 0x26000000.toInt())
             tv.invalidate()
         }
+    }
+
+    /**
+     * 刷新负一屏大时钟里的天气行：`🌧 珠海 15° 大雨 14°~18°`。
+     * 无天气数据时整行 GONE（不占位、不影响时钟布局）。
+     */
+    private fun updateMinusWeather(info: WeatherFetcher.WeatherInfo?) {
+        val tv = minusRoot?.findViewById<TextView>(R.id.minusBigWeather) ?: return
+        if (info == null) {
+            tv.visibility = View.GONE
+            return
+        }
+        val lo = info.minTemp.toInt()
+        val hi = info.maxTemp.toInt()
+        val parts = mutableListOf<String>()
+        if (info.icon.isNotBlank()) parts.add(info.icon)
+        if (info.city.isNotBlank()) parts.add(info.city)
+        parts.add("${info.temperature.toInt()}°")
+        if (info.description.isNotBlank()) parts.add(info.description)
+        if (hi > lo) parts.add("$lo°~$hi°")
+        tv.text = parts.joinToString("  ")
+        tv.visibility = View.VISIBLE
     }
 
     /** 刷新大时钟农历/节日/节气行（按天变化，跨天时才重算） */
@@ -1599,6 +1641,8 @@ class MainActivity : AppCompatActivity() {
         weatherFetcher = WeatherFetcher(this)
         weatherFetcher.onWeatherReady = { info ->
             weatherText?.text = "${info.city}  ${info.icon}  ${info.temperature.toInt()}°  ${info.description}"
+            // 负一屏大时钟里的天气行（城市/温度/描述/今日温度区间）
+            updateMinusWeather(info)
             // 导航中天气区域让位给导航卡：天气文字不显示，导航结束由 NavInfoHost 恢复
             if (navInfoHost?.isNavActive() != true) {
                 weatherText?.visibility = android.view.View.VISIBLE
@@ -1781,6 +1825,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (event.action == android.view.KeyEvent.ACTION_DOWN) {
+            android.util.Log.d("NUI.Key", "桌面收到按键 keyCode=${event.keyCode} repeat=${event.repeatCount}")
+        }
         if (event.action == android.view.KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
             if (com.nui.launcher.settings.KeyMapExecutor.handle(
                     this, event.keyCode,
@@ -1788,6 +1835,9 @@ class MainActivity : AppCompatActivity() {
                     if (::navHost.isInitialized) navHost else null,
                     if (::videoHost.isInitialized) videoHost else null,
                     onSystemDockToggle = { refreshForThemeChange() },
+                    onClimateToggle = {
+                        com.nui.launcher.climate.ClimateHost.toggleWithFeedback(this)
+                    },
                 )) return true
         }
         return super.dispatchKeyEvent(event)
@@ -1929,7 +1979,8 @@ class MainActivity : AppCompatActivity() {
         if (::mapHost.isInitialized) {
             mapHost.onResume()
             // 根据当前 page 决定悬浮地图显示状态（仅桌面显示浮窗）
-            if (binding.viewPager.currentItem == 1) {
+            // 语音助手还开着（例如指令已经执行、NUI 被拉回前台）时不要把浮窗又放回来
+            if (binding.viewPager.currentItem == 1 && !mapHost.isSuspendedForVoice()) {
                 // 负一屏→桌面的平滑滚动刚开始（onResume 紧跟 onNewIntent）：不在此恢复浮窗，
                 // 交给 IDLE 后的统一落位；否则会用过渡坐标 showmap（浮窗漂到屏幕中部 + 卡顿）
                 if (!pendingDesktopFloatRestore) {
@@ -2045,10 +2096,12 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         VoiceAssistBus.removeListener(voiceAssistListener)
+        VoiceAssistBus.removeCommandListener(voiceCommandListener)
         unregisterReceiver(amapDayNightReceiver)
         runCatching { unregisterReceiver(packageChangeReceiver) }
         // if (::trafficLightMonitor.isInitialized) trafficLightMonitor.stop()
         navInfoHost?.stop()
+        if (::navHost.isInitialized) navHost.stop()
         if (::weatherVoice.isInitialized) weatherVoice.shutdown()
         if (::weatherLayer.isInitialized) weatherLayer.removeCallbacks(weatherLayerFadeRunnable)
         if (::mapHost.isInitialized) { mapHost.hideDivider(); mapHost.onDestroy() }
@@ -2477,6 +2530,7 @@ class MainActivity : AppCompatActivity() {
 
         // 语音唤醒感知：无障碍服务在同一进程，通过总线路由到这里
         VoiceAssistBus.addListener(voiceAssistListener)
+        VoiceAssistBus.addCommandListener(voiceCommandListener)
     }
 
     /** 语音助手状态变化：唤醒即收起悬浮地图，结束后恢复 */
@@ -2504,6 +2558,147 @@ class MainActivity : AppCompatActivity() {
         }
         mapHost.restoreAfterVoiceAssist(allowShow = true)
         syncCornerMask()
+    }
+
+    /**
+     * 执行语音界面里读到的指令。
+     * 导航走 NavHost（回家/公司复用一键导航，其余把地名交给高德搜索）；打开应用按名称匹配已安装应用。
+     */
+    /** 语音指令去重：同一条指令 1.5s 内只执行一次（无障碍事件可能重复上报） */
+    // 进程级去重：MainActivity 可能有多个实例同时存活（各自都挂了命令监听），
+    // 实例字段去重挡不住，会重复执行（实测一条语音开两次应用、两条 toast）
+    private var lastVoiceCmdSt: String? get() = St.lastCmd; set(v) { St.lastCmd = v }
+    private var lastVoiceCmdAtSt: Long get() = St.lastCmdAt; set(v) { St.lastCmdAt = v }
+
+    private fun executeVoiceCommand(command: com.nui.launcher.voice.VoiceCommand) {
+        if (isFinishing || isDestroyed) return
+        val key = command.toString()
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (key == lastVoiceCmdSt && now - lastVoiceCmdAtSt < 1500L) {
+            android.util.Log.i("NuiVoiceAssist", "skip duplicate: $key")
+            return
+        }
+        lastVoiceCmdSt = key
+        lastVoiceCmdAtSt = now
+        android.util.Log.i("NuiVoiceAssist", "execute: $command (activity=${Integer.toHexString(System.identityHashCode(this))})")
+        // 启动外部应用/导航前，先取消"自动启动地图→回桌面"的定时任务，
+        // 否则几秒后那两次 HOME 会把刚打开的应用顶到后台。
+        if (::mapHost.isInitialized) mapHost.cancelAutoReturnHome()
+        when (command) {
+            com.nui.launcher.voice.VoiceCommand.NaviHome ->
+                if (::navHost.isInitialized) navHost.naviHome()
+            com.nui.launcher.voice.VoiceCommand.NaviCompany ->
+                if (::navHost.isInitialized) navHost.naviCompany()
+            is com.nui.launcher.voice.VoiceCommand.NaviSearch ->
+                if (::navHost.isInitialized) navHost.naviKeyword(command.dest)
+            is com.nui.launcher.voice.VoiceCommand.OpenApp -> launchAppByName(command.name)
+        }
+    }
+
+    /** 按名称打开应用：先精确匹配显示名，再退化为包含匹配（取名字最短的那个，避免误开同类应用） */
+    private fun launchAppByName(name: String) {
+        val query = name.trim()
+        if (query.isEmpty()) return
+        thread {
+            val pm = packageManager
+            val main = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            val resolved = runCatching { pm.queryIntentActivities(main, 0) }.getOrElse {
+                android.util.Log.e("NuiVoiceAssist", "queryIntentActivities failed", it)
+                emptyList()
+            }
+            val launchers = resolved
+                .filter { it.activityInfo.packageName != packageName }
+                .associateBy { it.activityInfo.packageName }
+
+            // ① 常用别名（中文口语名 → 包名）：车机上不少应用显示名是英文
+            // 注意：别名命中只要求"已安装"，不能要求它出现在 LAUNCHER 列表里——
+            // 高德车机版这类应用往往没有 LAUNCHER 入口（由桌面自己拉起），
+            // 早前用 `it in launchers` 过滤，导致"打开高德地图"永远匹配不到、完全没反应。
+            fun installed(p: String): Boolean =
+                runCatching { pm.getPackageInfo(p, 0); true }.getOrDefault(false)
+            var target: Pair<String, String>? = null // label to pkg
+            // 语音里的"车机版/车载版"全剥掉再匹配：不会有人说"打开哔哩哔哩车机版"
+            val keys = com.nui.launcher.voice.VoiceAppAliases.matchKeys(query)
+            val normQuery = com.nui.launcher.voice.VoiceAppAliases.normalize(query)
+            com.nui.launcher.voice.VoiceAppAliases.candidatesFor(normQuery)
+                .firstOrNull { installed(it) }?.let { pkg ->
+                    val label = launchers[pkg]?.let {
+                        runCatching { it.loadLabel(pm).toString() }.getOrNull()
+                    } ?: query
+                    target = label to pkg
+                }
+            // ② 显示名匹配（归一化后：忽略大小写/空格/标点，剥掉"车机版"等后缀）
+            if (target == null) {
+                val best = launchers.values.mapNotNull { ri ->
+                    val pkg = ri.activityInfo.packageName
+                    val label = ri.loadLabel(pm).toString()
+                    val score = keys.maxOfOrNull { matchScore(it, label) } ?: 0
+                    if (score <= 0) null else Triple(score, label, pkg)
+                }.sortedWith(compareByDescending<Triple<Int, String, String>> { it.first }.thenBy { it.second.length })
+                    .firstOrNull()
+                if (best != null) target = best.second to best.third
+            }
+            val chosen = target
+            android.util.Log.i("NuiVoiceAssist", "app match: query=$query -> ${chosen?.second ?: "none"} (candidates=${launchers.size})")
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (chosen == null) {
+                    NuiToast.show(this, "没找到应用：$query", Toast.LENGTH_SHORT)
+                    return@runOnUiThread
+                }
+                val pkg = chosen.second
+                // 打开顺序：LAUNCHER 入口优先（能真正显示界面）→ 高德车机版兜底走
+                // UsbFillActivity（部分车机包没有 LAUNCHER，只能靠这个把进程拉起来）
+                var intent = pm.getLaunchIntentForPackage(pkg)
+                if (intent == null && pkg == "com.autonavi.amapauto") {
+                    intent = Intent().apply {
+                        component = android.content.ComponentName(
+                            pkg, "com.autonavi.auto.remote.fill.UsbFillActivity"
+                        )
+                    }
+                }
+                if (intent == null && pkg == "com.android.settings") {
+                    // 系统设置没有 LAUNCHER 入口时用标准 action 拉起
+                    intent = Intent(android.provider.Settings.ACTION_SETTINGS)
+                }
+                if (intent == null) {
+                    // 车机包常见：没有 LAUNCHER 入口，但有 MAIN activity。取该包里第一个 MAIN。
+                    val mains = runCatching {
+                        pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).setPackage(pkg), 0)
+                    }.getOrDefault(emptyList())
+                    mains.firstOrNull()?.let { ri ->
+                        intent = Intent(Intent.ACTION_MAIN).apply {
+                            component = android.content.ComponentName(pkg, ri.activityInfo.name)
+                        }
+                    }
+                }
+                if (intent == null) intent = Intent(Intent.ACTION_MAIN).setPackage(pkg)
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                runCatching { startActivity(intent) }
+                    .onSuccess {
+                        android.util.Log.i("NuiVoiceAssist", "打开应用成功: $pkg")
+                        NuiToast.show(this, "打开 ${chosen.first}", Toast.LENGTH_SHORT)
+                    }
+                    .onFailure {
+                        android.util.Log.e("NuiVoiceAssist", "打开应用失败: $pkg ${it.message}")
+                        NuiToast.show(this, "无法打开 ${chosen.first}", Toast.LENGTH_SHORT)
+                    }
+            }
+        }
+    }
+
+    /** 语音名称与应用名的匹配分：精确 1000，应用名以它开头 800，包含 600，被包含 400；都不沾返回 0
+     *  两边都先归一化（去空格/标点、剥"车机版/车载版/HD"等后缀），
+     *  这样"哔哩哔哩"能匹配到显示名"哔哩哔哩车机版"或"BiliBili"。 */
+    private fun matchScore(query: String, label: String): Int {
+        val q = com.nui.launcher.voice.VoiceAppAliases.normalize(query)
+        val l = com.nui.launcher.voice.VoiceAppAliases.normalize(label)
+        if (q.isEmpty() || l.isEmpty()) return 0
+        if (q == l) return 1000
+        if (l.startsWith(q)) return 800
+        if (l.contains(q)) return 600
+        if (q.contains(l)) return 400
+        return 0
     }
 
     /** 地图几何/布局变化后刷新悬浮分割条位置（mapHost 可能未初始化则跳过） */
@@ -2760,6 +2955,8 @@ class MainActivity : AppCompatActivity() {
     private fun restoreDesktopFloatAndDivider() {
         if (isDestroyed || isFinishing) return
         if (binding.viewPager.currentItem != 1 || !::mapHost.isInitialized) return
+        // 语音助手窗口期间保持隐藏，语音结束后由 onVoiceAssistChanged 统一恢复
+        if (mapHost.isSuspendedForVoice()) return
         // 清掉 onResume 的挂起标记（本方法已在页面静止后执行）
         pendingDesktopFloatRestore = false
         // 先显示分割条（alpha=1 + 定位），再恢复浮窗并按新几何刷新
@@ -3061,8 +3258,10 @@ class MainActivity : AppCompatActivity() {
             val hidden = HiddenApps.hiddenSet(this)
             val apps = resolved.mapNotNull { ri ->
                 val pkg = ri.activityInfo.packageName
-                // 隐藏的应用 + NUI 自身（桌面启动器不显示自己）都跳过
+                // 隐藏的应用 + NUI 自身（桌面启动器不显示自己）都跳过；
+                // 空调面板由下面单独注入一个「空调」入口，避免同一个应用出现两个图标
                 if (pkg in hidden || pkg == packageName) return@mapNotNull null
+                if (pkg == com.nui.launcher.climate.ClimateHost.PKG) return@mapNotNull null
                 val label = ri.loadLabel(pm).toString()
                 val hasIcon = IconUtils.hasCustomIcon(pm, ri)
                 AppModel(
@@ -3127,7 +3326,11 @@ class MainActivity : AppCompatActivity() {
             )
             // 内置视频播放器虚拟条目：与 NUI 同包名会被自包过滤，需像「桌面设置」一样手动注入
             val videoEntry = com.nui.launcher.video.VideoShortcut.model(this)
-            val allApps = listOf(settingsEntry, videoEntry) + apps
+            // 空调面板是系统应用、没有 LAUNCHER 入口，装了才注入一个「空调」图标
+            val climateEntry = if (com.nui.launcher.climate.ClimateHost.isInstalled(this)) {
+                com.nui.launcher.climate.ClimateHost.model(this)
+            } else null
+            val allApps = listOfNotNull(settingsEntry, videoEntry, climateEntry) + apps
             // 实际行数 = min(屏幕可容纳最大行数, 应用所需行数)：应用不足整屏时均分可用高度，
             // 不留空行（18 个应用按 3 行均分，而不是算 4 行留空一整行）
             val needRows = maxOf(1, (allApps.size + 5) / 6)

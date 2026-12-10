@@ -1589,6 +1589,55 @@
                 android:layout_height="1dp"
                 android:background="@color/settings_divider" />
 
+            <!-- 语音指令：解析语音界面文字，执行导航 / 打开应用 -->
+            <LinearLayout
+                android:id="@+id/optVoiceCommands"
+                android:layout_width="match_parent"
+                android:layout_height="56dp"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:clickable="true"
+                android:focusable="true"
+                android:background="@drawable/bg_settings_row_ripple"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp">
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/voice_commands_title"
+                        android:textColor="@color/settings_label"
+                        android:textSize="17sp" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:text="@string/voice_commands_desc"
+                        android:textColor="@color/settings_group_title"
+                        android:textSize="12sp" />
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/checkVoiceCommands"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="✓"
+                    android:textColor="@color/settings_btn_text"
+                    android:textSize="20sp" />
+            </LinearLayout>
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:background="@color/settings_divider" />
+
             <!-- 无障碍服务状态：点击跳到系统无障碍设置 -->
             <LinearLayout
                 android:id="@+id/optVoiceAccessService"
@@ -1632,6 +1681,40 @@
                     android:textColor="@color/settings_btn_text"
                     android:textSize="15sp" />
             </LinearLayout>
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_marginTop="8dp"
+                android:background="@color/settings_divider" />
+
+            <!-- 调试：无障碍最近读到的文字（每次窗口文字变化都刷新） -->
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="@string/voice_debug_title"
+                android:textColor="@color/settings_label"
+                android:textSize="17sp" />
+
+            <TextView
+                android:id="@+id/tvVoiceLastText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:background="@drawable/bg_settings_debug_box"
+                android:padding="10dp"
+                android:text="@string/voice_debug_empty"
+                android:textColor="@color/settings_label"
+                android:textSize="15sp" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="@string/voice_debug_hint"
+                android:textColor="@color/settings_group_title"
+                android:textSize="12sp" />
         </LinearLayout>
 
         <!-- 地图 -->
