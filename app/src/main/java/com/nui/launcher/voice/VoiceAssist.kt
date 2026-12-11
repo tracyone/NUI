@@ -24,11 +24,16 @@ object VoiceAssist {
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    /** 语音唤醒时是否隐藏悬浮地图（默认开） */
-    fun enabled(context: Context): Boolean = prefs(context).getBoolean(KEY_ENABLED, true)
+    /**
+     * 语音唤醒时是否隐藏悬浮地图：**恒为开**。
+     * 设置页已不再暴露这个开关（行为固定），老版本留下的 false 也不再生效，
+     * 保证语音助手弹出时一定先收起悬浮地图/暂停音乐。
+     */
+    fun enabled(context: Context): Boolean = true
 
+    /** 保留以兼容旧调用；开关已固定为开，写入不再生效。 */
     fun setEnabled(context: Context, value: Boolean) {
-        prefs(context).edit().putBoolean(KEY_ENABLED, value).apply()
+        prefs(context).edit().putBoolean(KEY_ENABLED, true).apply()
     }
 
     /** 是否解析语音界面文字并执行指令（导航 / 打开应用，默认开） */

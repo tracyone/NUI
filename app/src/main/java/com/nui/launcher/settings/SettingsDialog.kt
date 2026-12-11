@@ -323,21 +323,7 @@ class SettingsDialog(context: Context) : Dialog(context) {
         NuiTts(context).warmUp()
         refreshVoiceSupport()
         renderVoice()
-        // 语音助手唤醒时隐藏悬浮地图（需要开启无障碍服务才能生效）
-        findViewById<View>(R.id.optVoiceHideFloat).setOnClickListener {
-            com.nui.launcher.voice.VoiceAssist.setEnabled(
-                context,
-                !com.nui.launcher.voice.VoiceAssist.enabled(context),
-            )
-            renderVoiceAssist()
-        }
         findViewById<View>(R.id.optVoiceAccessService).setOnClickListener {
-            if (!com.nui.launcher.voice.VoiceAssist.enabled(context) &&
-                !com.nui.launcher.voice.VoiceAssist.commandEnabled(context)
-            ) {
-                Toast.makeText(context, R.string.voice_hide_float_desc, Toast.LENGTH_SHORT).show()
-                return@setOnClickListener
-            }
             val intent = Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             runCatching { context.startActivity(intent) }
@@ -961,11 +947,8 @@ class SettingsDialog(context: Context) : Dialog(context) {
     }
 
     private fun renderVoiceAssist() {
-        val enabled = com.nui.launcher.voice.VoiceAssist.enabled(context)
         val commands = com.nui.launcher.voice.VoiceAssist.commandEnabled(context)
         val serviceOn = com.nui.launcher.voice.VoiceAssist.isServiceEnabled(context)
-        findViewById<View>(R.id.checkVoiceHideFloat).visibility = if (enabled) View.VISIBLE else View.GONE
-        findViewById<View>(R.id.optVoiceHideFloat).alpha = 1f
         findViewById<View>(R.id.checkVoiceCommands).visibility = if (commands) View.VISIBLE else View.GONE
         val state = findViewById<TextView>(R.id.tvVoiceAccessState)
         state.text = context.getString(
