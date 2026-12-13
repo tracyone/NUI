@@ -117,6 +117,10 @@ class SettingsDialog(context: Context) : Dialog(context) {
     private lateinit var optAutoMinusMinutes: View
     private lateinit var tvAutoMinusMinutesValue: TextView
 
+    // 地图调试项：仪表投屏 / 自动隧道模式（只验证车控属性能否生效，非正式功能）
+    private lateinit var checkClusterTest: TextView
+    private lateinit var checkTunnelTest: TextView
+
     /** 负一屏偏好（大号时钟 / 闲置自动进入 / 等待时间）变化后，由宿主刷新负一屏与空闲计时 */
     var onMinusPrefsChanged: (() -> Unit)? = null
 
@@ -254,6 +258,29 @@ class SettingsDialog(context: Context) : Dialog(context) {
         edMapLaunch.setOnFocusChangeListener { _, hasFocus -> if (!hasFocus) saveMapConfig() }
         edMapReturn.setOnEditorActionListener { _, _, _ -> saveMapConfig(); true }
         edMapReturn.setOnFocusChangeListener { _, hasFocus -> if (!hasFocus) saveMapConfig() }
+        // 地图调试项：点一下下发，再点一下撤销；下发后要等回读，因此走后台线程
+        checkClusterTest = findViewById(R.id.checkClusterTest)
+        checkTunnelTest = findViewById(R.id.checkTunnelTest)
+        findViewById<View>(R.id.optClusterTest).setOnClickListener {
+            Toast.makeText(context, "已下发，等待回读…", Toast.LENGTH_SHORT).show()
+            com.nui.launcher.car.CarDebugTests.toggleClusterTestAsync(context) { r ->
+                (context as? android.app.Activity)?.runOnUiThread {
+                    android.util.Log.i("NUI.CarDebugTests", "测试结果 ok=${r.ok} on=${r.on} msg=${r.msg}")
+                    runCatching { renderMapDebug() }
+                    Toast.makeText(context, r.msg, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+        findViewById<View>(R.id.optTunnelTest).setOnClickListener {
+            Toast.makeText(context, "已下发，等待回读…", Toast.LENGTH_SHORT).show()
+            com.nui.launcher.car.CarDebugTests.toggleTunnelTestAsync(context) { r ->
+                (context as? android.app.Activity)?.runOnUiThread {
+                    android.util.Log.i("NUI.CarDebugTests", "测试结果 ok=${r.ok} on=${r.on} msg=${r.msg}")
+                    runCatching { renderMapDebug() }
+                    Toast.makeText(context, r.msg, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
         edMusicLaunch.setOnEditorActionListener { _, _, _ -> saveMusicConfig(); true }
         edMusicLaunch.setOnFocusChangeListener { _, hasFocus -> if (!hasFocus) saveMusicConfig() }
 
@@ -713,6 +740,13 @@ class SettingsDialog(context: Context) : Dialog(context) {
         tvMapAppValue.text = mapLabelProvider?.invoke().orEmpty()
         edMapLaunch.setText(UiTheme.mapLaunchDelaySec(context).toString())
         edMapReturn.setText(UiTheme.mapReturnDelaySec(context).toString())
+        renderMapDebug()
+    }
+
+    /** 调试项开关状态（只在当前进程内有效，重启即复位为关） */
+    private fun renderMapDebug() {
+        checkClusterTest.text = if (com.nui.launcher.car.CarDebugTests.isClusterOn()) "✓" else ""
+        checkTunnelTest.text = if (com.nui.launcher.car.CarDebugTests.isTunnelOn()) "✓" else ""
     }
 
     /** 更换绑定地图后刷新面板显示 */
@@ -835,6 +869,15 @@ class SettingsDialog(context: Context) : Dialog(context) {
         tvMapAppValue.setTextColor(p.value)
         findViewById<TextView>(R.id.tvMapAppHint).setTextColor(p.value)
         findViewById<TextView>(R.id.tvMapHint).setTextColor(p.value)
+        findViewById<TextView>(R.id.groupTitleMapDebug).setTextColor(p.value)
+        findViewById<View>(R.id.dividerMapDebug).setBackgroundColor(p.divider)
+        findViewById<TextView>(R.id.tvClusterTest).setTextColor(p.label)
+        findViewById<TextView>(R.id.tvClusterTestDesc).setTextColor(p.value)
+        findViewById<TextView>(R.id.tvTunnelTest).setTextColor(p.label)
+        findViewById<TextView>(R.id.tvTunnelTestDesc).setTextColor(p.value)
+        findViewById<TextView>(R.id.tvMapDebugHint).setTextColor(p.value)
+        findViewById<TextView>(R.id.checkClusterTest).setTextColor(p.accent)
+        findViewById<TextView>(R.id.checkTunnelTest).setTextColor(p.accent)
         edMapLaunch.setTextColor(p.label)
         edMapReturn.setTextColor(p.label)
         // 输入框背景跟随深浅色（浅色=浅灰底深字，深色=深灰底白字，否则深色下看不清）

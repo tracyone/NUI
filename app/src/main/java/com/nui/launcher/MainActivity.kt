@@ -31,6 +31,7 @@ import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
 import com.google.android.material.card.MaterialCardView
+import com.nui.launcher.car.CarProps
 import com.nui.launcher.databinding.ActivityMainBinding
 import com.nui.launcher.map.MapHost
 import com.nui.launcher.weather.WeatherFetcher
@@ -119,6 +120,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     // 高德地图昼夜模式广播接收器（FOLLOW_MAP 模式下同步桌面深浅外观）
+    /** 高德隧道播报：高德进程里没有可用语音，改由 NUI 用系统语音播（见 AmapTunnelSignal） */
+    private val amapTunnelReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context?, intent: android.content.Intent?) {
+            val ctx = context ?: this@MainActivity
+            runCatching { com.nui.launcher.nav.AmapTunnelSignal.onReceive(ctx, intent) }
+                .onFailure { android.util.Log.w("AmapTunnelSignal", "onReceive fail", it) }
+        }
+    }
+
     private val amapDayNightReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: android.content.Context?, intent: android.content.Intent?) {
             val keyType = intent?.getIntExtra("KEY_TYPE", -1) ?: return
@@ -176,6 +186,13 @@ class MainActivity : AppCompatActivity() {
     private var minusCover: ImageView? = null
     private var minusBar: LinearLayout? = null
     private var minusBtnPlay: ImageView? = null
+    /** 负一屏底栏：内外循环按钮 + 当前状态（true=内循环，false=外循环，null=还读不到车机状态） */
+    private var minusRecirc: ImageView? = null
+    private var recircInner: Boolean? = null
+    /** 车机读写是阻塞的（CarProps 内部最多等 5s 连接），同一时刻只允许一个后台任务 */
+    private var recircBusy = false
+    /** 负一屏 1s 轮询计数：每 3 拍回读一次内外循环状态，跟随车机面板/语音的改动 */
+    private var recircTick = 0
     private var minusRoot: View? = null
     private var minusBigClock: View? = null
     /** 大时钟手势：点按开日历 / 长按不松手拖动移动 / 长按松手进入调大小 */
@@ -240,6 +257,13 @@ class MainActivity : AppCompatActivity() {
     private var pageBeforeLaunch = 0
 
     companion object {
+
+        /** 车机空调：写内/外循环用 vendor 属性（1=内循环，0=外循环，area 0） */
+        private const val RECIRC_SERVICE = "hvac"
+        private const val PROP_RECIRC_SET = 557852689   // VENDOR_CANTX_HVAC_RECIRC
+        /** 回读真实状态用标准属性 HVAC_RECIRC_ON，area 117 */
+        private const val PROP_RECIRC_ON = 354419976
+        private const val RECIRC_AREA = 117
 
         /** 语音命令进程级去重（见 lastVoiceCmdSt 注释） */
         private object St {
@@ -426,6 +450,11 @@ class MainActivity : AppCompatActivity() {
         v.findViewById<View>(R.id.shortcutNavFavorite).setOnClickListener {
             desktopBtnNavFavorite?.performClick()
         }
+        // 内外循环：显示当前状态（内=闭合环形箭头 / 外=车外进气箭头），点击切换
+        minusRecirc = v.findViewById(R.id.minusRecirc)
+        minusRecirc?.setOnClickListener { toggleRecirc() }
+        applyRecircIcon()
+        refreshRecircAsync()
         // 底部 6 个按钮放大选择：按住放大、滑动切换、松手执行；快速单击仍直行
         setupMinusMagnifySelect(listOf(
             v.findViewById(R.id.btnMinusPrev),
@@ -496,6 +525,75 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // ---------------- 负一屏底栏：空调内外循环 ----------------
+
+    /** 按当前状态换图标：内循环=闭合环形箭头，外循环=车外进气箭头；读不到状态时半透明 */
+    private fun applyRecircIcon() {
+        val iv = minusRecirc ?: return
+        iv.setImageResource(
+            if (recircInner == true) R.drawable.ic_recirc_inner else R.drawable.ic_recirc_outer
+        )
+        iv.alpha = if (recircInner == null) 0.5f else 1f
+    }
+
+    /** 后台回读真实状态（车机 binder 调用会阻塞，不能在主线程做） */
+    private fun refreshRecircAsync() {
+        if (recircBusy) return
+        recircBusy = true
+        val app = applicationContext
+        thread {
+            val inner = CarProps.getBool(app, RECIRC_SERVICE, PROP_RECIRC_ON, RECIRC_AREA)
+            runOnUiThread {
+                recircBusy = false
+                recircInner = inner
+                applyRecircIcon()
+            }
+        }
+    }
+
+    /** 点击切换：写 vendor 属性（1=内循环 / 0=外循环），成功后回读确认，再按真实状态更新图标 */
+    private fun toggleRecirc() {
+        val iv = minusRecirc ?: return
+        if (recircBusy) return
+        val cur = recircInner
+        if (cur == null) {
+            Toast.makeText(this, "读不到空调状态：" + (CarProps.lastError ?: "车机未连接"), Toast.LENGTH_SHORT).show()
+            refreshRecircAsync()
+            return
+        }
+        val target = if (cur) 0 else 1
+        recircBusy = true
+        // 先乐观更新让手一碰就有反馈，回读结果再纠正
+        recircInner = !cur
+        applyRecircIcon()
+        iv.animate().scaleX(0.86f).scaleY(0.86f).setDuration(90L).withEndAction {
+            iv.animate().scaleX(1f).scaleY(1f).setDuration(90L).start()
+        }.start()
+        val app = applicationContext
+        thread {
+            val ok = CarProps.setInt(app, RECIRC_SERVICE, PROP_RECIRC_SET, 0, target)
+            // 部分车型只在回读属性上反映最终状态，写完回读一次
+            val now = if (ok) CarProps.getBool(app, RECIRC_SERVICE, PROP_RECIRC_ON, RECIRC_AREA) else null
+            runOnUiThread {
+                recircBusy = false
+                recircInner = when {
+                    now != null -> now
+                    ok -> target == 1
+                    else -> cur   // 写失败：退回原状态
+                }
+                applyRecircIcon()
+                if (!ok) {
+                    Toast.makeText(
+                        this,
+                        "切换" + (if (target == 1) "内循环" else "外循环") + "失败：" +
+                            (CarProps.lastError ?: "未知原因"),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+    }
+
     /** 启动负一屏进度轮询（幂等：Activity 重建时复用同一个 runnable） */
     private fun startMinusProgressTick() {
         if (minusProgressTick != null) return
@@ -513,6 +611,8 @@ class MainActivity : AppCompatActivity() {
     private fun updateMinusProgress() {
         val root = minusRoot ?: return
         if (!root.isShown) return
+        // 内外循环状态：每 3 秒回读一次，跟随车机面板/语音对内外循环的改动（后台线程，避免 binder 阻塞 UI）
+        if (++recircTick % 3 == 0) refreshRecircAsync()
         val bar = root.findViewById<android.widget.SeekBar>(R.id.minusProgress) ?: return
         // 农历/节日/节气按天刷新（每秒 tick 里做日期比较，跨天才真正重算）
         updateMinusLunar()
@@ -1447,6 +1547,13 @@ class MainActivity : AppCompatActivity() {
         appliedMapDark = UiTheme.isDark(this)
         // 监听高德昼夜模式广播
         registerReceiver(amapDayNightReceiver, android.content.IntentFilter("AUTONAVI_STANDARD_BROADCAST_SEND"))
+        // 高德隧道播报（定向广播）；targetSdk 34 注册非系统广播必须显式声明导出标记
+        val tunnelFilter = com.nui.launcher.nav.AmapTunnelSignal.filter()
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(amapTunnelReceiver, tunnelFilter, Context.RECEIVER_EXPORTED)
+        } else {
+            registerReceiver(amapTunnelReceiver, tunnelFilter)
+        }
         // 监听应用安装/卸载：从系统设置卸载、商店装新 App 后，应用列表要跟着刷新
         val packageFilter = android.content.IntentFilter().apply {
             addAction(Intent.ACTION_PACKAGE_ADDED)
@@ -2098,6 +2205,7 @@ class MainActivity : AppCompatActivity() {
         VoiceAssistBus.removeListener(voiceAssistListener)
         VoiceAssistBus.removeCommandListener(voiceCommandListener)
         unregisterReceiver(amapDayNightReceiver)
+        runCatching { unregisterReceiver(amapTunnelReceiver) }
         runCatching { unregisterReceiver(packageChangeReceiver) }
         // if (::trafficLightMonitor.isInitialized) trafficLightMonitor.stop()
         navInfoHost?.stop()

@@ -166,6 +166,20 @@
                 android:src="@drawable/ic_nav_favorite" />
         </LinearLayout>
 
+        <!-- 空调内外循环：收藏右侧、速度左侧。图标随实时状态切换
+             （内循环=闭合环形箭头 / 外循环=车外进气箭头），点击在内外之间切换。 -->
+        <ImageView
+            android:id="@+id/minusRecirc"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:layout_marginEnd="14dp"
+            android:padding="9dp"
+            android:background="@drawable/bg_recirc_circle"
+            android:contentDescription="内外循环"
+            android:scaleType="centerInside"
+            android:src="@drawable/ic_recirc_outer"
+            android:tint="#FFFFFF" />
+
         <!-- 当前速度 + 限速：固定在三个快捷圆右侧（不随限速有无移动），
              样式与桌面巡航卡一致（速度=黑底蓝圈白字，限速=白底红圈黑字）；
              无速度数据时整块隐藏，有限速才显示右侧限速圈。 -->

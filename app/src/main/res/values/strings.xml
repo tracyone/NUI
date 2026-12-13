@@ -25,6 +25,12 @@
     <string name="map_return_delay_title">返回桌面延迟（秒）</string>
     <string name="map_launch_delay_hint">桌面启动后第 N 秒自动启动高德，0 = 立即</string>
     <string name="map_return_delay_hint">启动高德后等 N 秒再返回桌面</string>
+    <string name="map_debug_group">调试（需车机 CarService）</string>
+    <string name="cluster_test_title">仪表投屏测试</string>
+    <string name="cluster_test_desc">点一下在仪表写一组转向图标+剩余里程，再点一下清除</string>
+    <string name="tunnel_test_title">自动隧道模式测试</string>
+    <string name="tunnel_test_desc">点一下升四窗+内循环（不动天窗），再点一下恢复</string>
+    <string name="map_debug_hint">两项下发后都会等 1.2 秒回读 VENDOR_CANRX_* / 属性值确认是否真生效；模拟器无 CarService 必定失败，详细值看 logcat（NUI.CarProps / NUI.CarDebugTests）</string>
     <string name="about">关于</string>
     <string name="about_author">作者</string>
     <string name="about_version">版本</string>
