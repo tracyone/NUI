@@ -66,7 +66,7 @@ class NavHost(
     private lateinit var homeBtn: NavBtn
     private lateinit var companyBtn: NavBtn
 
-    /** 语音「导航到XX」：10023 搜索 → 10038 直接导航；失败退回结果列表页 */
+    /** 语音「导航到XX」：10023 搜索 → 10007 路线规划（带倒计时，结束后自动导航） */
     private val amapKeywordNav by lazy {
         AmapKeywordNav(
             context = context,
@@ -79,6 +79,7 @@ class NavHost(
             onFailed = { kw ->
                 NuiToast.show(context, "没能确认「$kw」导航是否开始，请在导航中查看", Toast.LENGTH_LONG)
             },
+            launchMapUi = { launchApp(APP_AMAP) },
         )
     }
 
@@ -101,7 +102,7 @@ class NavHost(
     }
 
     /** 页面销毁时注销广播：MainActivity 实例可能被回收重建，漏注销会让一个广播被处理多次
-     *  （实测症状：一次语音导航触发两遍 10038、两遍"退回结果列表"）。 */
+     *  （实测症状：一次语音导航触发两遍导航广播、两遍"退回结果列表"）。 */
     fun stop() {
         amapKeywordNav.stop()
     }
@@ -123,7 +124,7 @@ class NavHost(
     /**
      * 关键词导航（语音指令「导航到XX」使用）。
      *
-     * 高德：10023 关键字搜索拿坐标 → 10038 传入终点直接导航（AmapKeywordNav），
+     * 高德：10023 关键字搜索拿坐标 → 10007 进路线规划页（带倒计时，结束后自动开始导航），
      * 确认进入导航态后自动回桌面 page0；搜索无结果/无响应才退回结果列表页。
      */
     fun naviKeyword(keyword: String) {
@@ -146,7 +147,7 @@ class NavHost(
             }
             return
         }
-        // 高德：10023 关键字搜索拿坐标 → 10038 传入终点直接导航（见 AmapKeywordNav）
+        // 高德：10023 关键字搜索拿坐标 → 10007 进路线规划页（带倒计时，见 AmapKeywordNav）
         NuiTts(context).speak("正在为您搜索$kw")
         NuiToast.show(context, "正在识别目的地…", Toast.LENGTH_SHORT)
         amapKeywordNav.navigate(kw)

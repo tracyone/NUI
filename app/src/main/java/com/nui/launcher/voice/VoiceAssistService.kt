@@ -42,7 +42,11 @@ class VoiceAssistService : AccessibilityService() {
          * 导航类指令下发后，趁语音助手还没走完自己的流程（它会自己去拉百度地图）按返回把它关掉。
          * 多打几发是因为语音窗口可能在识别收尾时重建；只在"前台仍是语音助手"时才发，避免误关别的应用。
          */
-        private val CLOSE_VOICE_DELAYS_MS = longArrayOf(120, 260, 450, 700, 1000)
+        /** 关语音窗口只按一次 BACK：连发多次时，第一下关掉窗口后前台已经是下面那个应用，
+         *  而窗口事件/root 节点有 200ms 级延迟，第二下就会打进高德——导航中等于退出导航。 */
+        private const val CLOSE_VOICE_DELAY_MS = 120L
+        /** 兜底轮询间隔：常驻进程的语音窗口复用时不发 WINDOW_STATE_CHANGED，只有事件流会漏检 */
+        private const val WATCH_MS = 500L
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -62,12 +66,40 @@ class VoiceAssistService : AccessibilityService() {
     private var lastCommandKey: String? = null
     private var lastCommandAt = 0L
 
-    private val endRunnable = Runnable {
+    /** 兜底轮询用：上一次读到的文字 / 语音窗口消失的起始时刻 */
+    private var lastReadText = ""
+    private var voiceMissingSince = 0L
+
+    private val endRunnable: Runnable = Runnable {
         if (!VoiceAssistBus.active) return@Runnable
+        // 其它窗口事件经常插进来（高德的悬浮窗/地图刷新），先确认语音窗口是不是真的没了，
+        // 否则一次误判就会把整轮会话结束掉，后面的文字全部丢掉。
+        if (voiceSessionAlive()) {
+            handler.removeCallbacks(endRunnable)
+            handler.postDelayed(endRunnable, END_DELAY_MS)
+            return@Runnable
+        }
         Log.d(TAG, "voice end")
         activeSince = 0L
         lastVoicePkg = null
+        voiceMissingSince = 0L
+        lastReadText = ""
         VoiceAssistBus.setActive(false)
+    }
+
+    /**
+     * 兜底轮询。
+     *
+     * 车机语音助手是常驻服务：再次唤醒时窗口只是复用/重新显示，系统不会补发
+     * WINDOW_STATE_CHANGED（实测 voicemock 进程存活时二次唤醒只拿到一条别的窗口事件），
+     * 纯事件驱动就整轮漏检。这里每 500ms 直接看窗口和焦点，把"语音窗口是不是在前台"
+     * 当作唯一事实来源；事件只负责更快响应。
+     */
+    private val watchRunnable = object : Runnable {
+        override fun run() {
+            handler.postDelayed(this, WATCH_MS)
+            watchTick()
+        }
     }
 
     private val finalizeRunnable = Runnable { dispatchCommand() }
@@ -81,6 +113,8 @@ class VoiceAssistService : AccessibilityService() {
             TAG,
             "service connected, hideFloat=${VoiceAssist.enabled(this)}, commands=${VoiceAssist.commandEnabled(this)}",
         )
+        handler.removeCallbacks(watchRunnable)
+        handler.postDelayed(watchRunnable, WATCH_MS)
     }
 
     /** 窗口列表里是否有该包的"应用窗口"（TYPE_APPLICATION），不受悬浮窗/弹窗事件影响 */
@@ -127,12 +161,7 @@ class VoiceAssistService : AccessibilityService() {
                     return
                 }
                 if (VoiceAssist.isVoiceWindow(pkg)) {
-                    // 新一轮语音：清掉上一轮的文字
-                    handler.removeCallbacks(finalizeRunnable)
-                    sessionText = ""
-                    recentTexts.clear()
-                    lastCommandKey = null
-                    startActive(pkg)
+                    beginSession(pkg)
                 } else if (VoiceAssistBus.active) {
                     // 有新窗口顶上来（回到桌面/别的应用）：语音界面已经退了
                     handler.removeCallbacks(endRunnable)
@@ -140,13 +169,18 @@ class VoiceAssistService : AccessibilityService() {
                 }
             }
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
-                if (VoiceAssistBus.active && pkg != null && pkg == lastVoicePkg) {
-                    // 语音界面还在更新（识别文字变化/动效），刷新超时时间
-                    handler.removeCallbacks(endRunnable)
-                    val elapsed = System.currentTimeMillis() - activeSince
-                    if (elapsed < MAX_ACTIVE_MS) handler.postDelayed(endRunnable, MAX_ACTIVE_MS - elapsed)
-                    // 文字变化：记下当前界面文字，等它停下来再解析
-                    if (VoiceAssist.commandEnabled(this)) onVoiceTextChanged(e)
+                if (pkg != null && VoiceAssist.isVoiceWindow(pkg)) {
+                    // 语音包自己的界面在更新：即使上一轮被判结束、或窗口没重建，也把会话拉起来
+                    if (VoiceAssist.enabled(this) || VoiceAssist.commandEnabled(this)) {
+                        if (!VoiceAssistBus.active || lastVoicePkg != pkg) beginSession(pkg)
+                    }
+                    if (VoiceAssistBus.active) {
+                        handler.removeCallbacks(endRunnable)
+                        val elapsed = System.currentTimeMillis() - activeSince
+                        if (elapsed < MAX_ACTIVE_MS) handler.postDelayed(endRunnable, MAX_ACTIVE_MS - elapsed)
+                        // 文字变化：记下当前界面文字，等它停下来再解析
+                        if (VoiceAssist.commandEnabled(this)) onVoiceTextChanged(e)
+                    }
                 }
             }
         }
@@ -159,9 +193,14 @@ class VoiceAssistService : AccessibilityService() {
      * 用户说完话后出现的识别结果常常比提示语短，按长度过滤会把指令整条丢掉。
      * 这里把每一条变化都存下来，解析时从新到旧依次试。
      */
-    private fun onVoiceTextChanged(e: AccessibilityEvent) {
+    private fun onVoiceTextChanged(e: AccessibilityEvent?) {
         val text = captureText(e).trim()
         if (text.isEmpty()) return
+        applyText(text)
+    }
+
+    private fun applyText(text: String) {
+        lastReadText = text
         sessionText = text
         VoiceAssistBus.setLastVoiceText(text)
         if (recentTexts.peekFirst() != text) {
@@ -211,7 +250,13 @@ class VoiceAssistService : AccessibilityService() {
         lastCommandKey = key
         lastCommandAt = now
         Log.i(TAG, "command=$cmd text=${text.replace('\n', '|')}")
-        VoiceAssistBus.dispatchCommand(cmd)
+        val handled = VoiceAssistBus.dispatchCommand(cmd)
+        if (!handled) {
+            // 桌面 Activity 不在（例如导航中停在高德、桌面被回收）：服务兜底执行，
+            // 否则指令解析出来了却没人动，用户表现为"导航中没法再发起导航"。
+            Log.i(TAG, "no desktop listener, fallback execute: $cmd")
+            VoiceCommandFallback.execute(this, cmd)
+        }
         // 导航类：抢在语音助手拉起百度地图之前，把它自己的界面关掉
         if (cmd is VoiceCommand.NaviHome || cmd is VoiceCommand.NaviCompany ||
             cmd is VoiceCommand.NaviSearch
@@ -221,17 +266,12 @@ class VoiceAssistService : AccessibilityService() {
     }
 
     /** 读取语音窗口里的文字；跳过可点击控件（按钮/建议词），避免把界面文案当成指令 */
-    private fun captureText(e: AccessibilityEvent): String {
+    private fun captureText(e: AccessibilityEvent?): String {
         val sb = StringBuilder()
-        val root = runCatching { rootInActiveWindow }.getOrNull()
-        if (root != null) {
-            val rootPkg = root.packageName?.toString()
-            // 只读语音助手自己的窗口，别把桌面/别的应用文字当成指令
-            if (rootPkg == null || rootPkg == VoiceAssist.VOICE_PACKAGE) {
-                collectNode(root, sb, 0)
-            }
-        }
-        if (sb.isBlank()) {
+        // 优先读语音窗口自己的根节点，而不是焦点根（高德小窗可能压在顶层）
+        val root = voiceRoot()
+        if (root != null) collectNode(root, sb, 0)
+        if (sb.isBlank() && e != null) {
             e.text.forEach { sb.append(it).append('\n') }
             e.contentDescription?.let { sb.append(it) }
         }
@@ -252,16 +292,88 @@ class VoiceAssistService : AccessibilityService() {
         }
     }
 
+    /**
+     * 语音助手自己的窗口。
+     *
+     * 不能只看 rootInActiveWindow：高德导航在后台时会挂一个小窗在最顶层，焦点根是它，
+     * 语音界面虽然显示着却拿不到根节点。这里直接从窗口列表按 z 序找语音包的窗口。
+     */
+    private fun voiceWindow(): android.view.accessibility.AccessibilityWindowInfo? = runCatching {
+        windows.firstOrNull { w ->
+            val p = w.root?.packageName?.toString()
+            p != null && VoiceAssist.isVoiceWindow(p)
+        }
+    }.getOrNull()
+
+    /** 语音窗口的根节点；窗口列表不可用时退回当前焦点根 */
+    private fun voiceRoot(): AccessibilityNodeInfo? {
+        val fromWindow = voiceWindow()?.root
+        val pkg = fromWindow?.packageName?.toString()
+        if (pkg != null && VoiceAssist.isVoiceWindow(pkg)) return fromWindow
+        val active = runCatching { rootInActiveWindow }.getOrNull()
+        val activePkg = active?.packageName?.toString()
+        return if (activePkg != null && VoiceAssist.isVoiceWindow(activePkg)) active else null
+    }
+
+    private fun watchTick() {
+        if (!VoiceAssist.enabled(this) && !VoiceAssist.commandEnabled(this)) {
+            if (VoiceAssistBus.active) handler.post(endRunnable)
+            return
+        }
+        val win = voiceWindow()
+        val root = win?.root
+        val rootPkg = root?.packageName?.toString()
+        val voiceFront = rootPkg != null && VoiceAssist.isVoiceWindow(rootPkg)
+        if (voiceFront) {
+            voiceMissingSince = 0L
+            if (!VoiceAssistBus.active || lastVoicePkg != rootPkg) {
+                beginSession(rootPkg)
+            } else {
+                handler.removeCallbacks(endRunnable)
+                val elapsed = System.currentTimeMillis() - activeSince
+                if (elapsed < MAX_ACTIVE_MS) handler.postDelayed(endRunnable, MAX_ACTIVE_MS - elapsed)
+            }
+            if (VoiceAssist.commandEnabled(this) && root != null) {
+                val sb = StringBuilder()
+                collectNode(root, sb, 0)
+                val text = sb.toString().trim()
+                if (text.isNotEmpty() && text != lastReadText) {
+                    Log.d(TAG, "watch text: ${text.replace('\n', '|')}")
+                    applyText(text)
+                }
+            }
+        } else if (VoiceAssistBus.active) {
+            // 语音窗口已经不在窗口列表里：等 END_DELAY_MS 确认不是瞬时切换，再结束会话
+            val now = System.currentTimeMillis()
+            if (voiceMissingSince == 0L) voiceMissingSince = now
+            if (now - voiceMissingSince >= END_DELAY_MS) handler.post(endRunnable)
+            else if (voiceSessionAlive()) voiceMissingSince = 0L
+        }
+    }
+
     /** 只在语音助手仍在前台时发返回，别把已经把别的应用拉到前台的情况误伤 */
     private fun closeVoiceWindowSoon() {
-        CLOSE_VOICE_DELAYS_MS.forEach { delay ->
-            handler.postDelayed({
-                if (VoiceAssistBus.currentPackage == VoiceAssist.VOICE_PACKAGE) {
-                    performGlobalAction(GLOBAL_ACTION_BACK)
-                    Log.i(TAG, "close voice window (+${delay}ms)")
-                }
-            }, delay)
-        }
+        handler.postDelayed({
+            performGlobalAction(GLOBAL_ACTION_BACK)
+            Log.i(TAG, "close voice window")
+        }, CLOSE_VOICE_DELAY_MS)
+    }
+
+    /** 新一轮语音会话：清掉上一轮的文字，避免旧指令被再次捞出来执行 */
+    private fun beginSession(pkg: String?) {
+        handler.removeCallbacks(finalizeRunnable)
+        sessionText = ""
+        recentTexts.clear()
+        lastCommandKey = null
+        lastReadText = ""
+        startActive(pkg)
+    }
+
+    /** 语音窗口是否还真实存在（焦点根或窗口列表），用于结束判定 */
+    private fun voiceSessionAlive(): Boolean {
+        if (voiceWindow() != null) return true
+        val rootPkg = runCatching { rootInActiveWindow?.packageName?.toString() }.getOrNull()
+        return rootPkg != null && VoiceAssist.isVoiceWindow(rootPkg)
     }
 
     private fun startActive(pkg: String?) {
@@ -280,6 +392,7 @@ class VoiceAssistService : AccessibilityService() {
 
     override fun onInterrupt() {
         VoiceAssistBus.setBackHandler(null)
+        handler.removeCallbacks(watchRunnable)
         handler.removeCallbacks(endRunnable)
         handler.removeCallbacks(finalizeRunnable)
         if (VoiceAssistBus.active) VoiceAssistBus.setActive(false)
@@ -287,6 +400,7 @@ class VoiceAssistService : AccessibilityService() {
 
     override fun onDestroy() {
         VoiceAssistBus.setBackHandler(null)
+        handler.removeCallbacks(watchRunnable)
         handler.removeCallbacks(endRunnable)
         handler.removeCallbacks(finalizeRunnable)
         if (VoiceAssistBus.active) VoiceAssistBus.setActive(false)

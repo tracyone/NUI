@@ -107,7 +107,10 @@ object VoiceAssistBus {
         listeners.forEach { runCatching { it.onVoiceAssistActiveChanged(value) } }
     }
 
-    fun dispatchCommand(command: VoiceCommand) {
+    /** 分发指令；返回是否有接收者（false 说明桌面 Activity 不在，需要走进程级兜底） */
+    fun dispatchCommand(command: VoiceCommand): Boolean {
+        val hasListener = commandListeners.isNotEmpty()
         commandListeners.forEach { runCatching { it.onVoiceCommand(command) } }
+        return hasListener
     }
 }
