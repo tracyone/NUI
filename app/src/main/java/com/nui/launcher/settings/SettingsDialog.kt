@@ -9,6 +9,7 @@ import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.os.Build
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.LayoutInflater
@@ -505,6 +506,28 @@ class SettingsDialog(context: Context) : Dialog(context) {
         render()
     }
 
+    /**
+     * 窗口属性必须在 Dialog 真正 addView 之前设好。
+     * 之前只在 show() 里 super.show() 之后再改，系统会先按默认策略把弹窗画出来一帧
+     * —— 这一帧底部导航栏（车机 Dock）是显示的，于是"隐藏系统 Dock 后打开设置会闪一下"。
+     * Dialog.show() 的顺序是 dispatchOnCreate() → addView，所以在这里设置正好赶在添加之前。
+     */
+    override fun onCreate(savedInstanceState: android.os.Bundle?) {
+        super.onCreate(savedInstanceState)
+        window?.apply {
+            setGravity(Gravity.END or Gravity.BOTTOM)
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            // 动画/尺寸都提前定好，避免 show() 后重新布局再闪一次
+            setLayout(
+                context.resources.displayMetrics.widthPixels,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+        }
+        applyPanelShape()
+        applySystemDock()
+    }
+
     override fun show() {
         super.show()
         window?.apply {
@@ -551,6 +574,16 @@ class SettingsDialog(context: Context) : Dialog(context) {
                 View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
         }
         w.decorView.systemUiVisibility = vis
+        if (Build.VERSION.SDK_INT >= 30) {
+            w.insetsController?.apply {
+                if (showStatus) show(android.view.WindowInsets.Type.statusBars())
+                else hide(android.view.WindowInsets.Type.statusBars())
+                if (showDock) show(android.view.WindowInsets.Type.navigationBars())
+                else hide(android.view.WindowInsets.Type.navigationBars())
+                systemBarsBehavior =
+                    android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+        }
 
         findViewById<View>(R.id.settingsRoot).setOnApplyWindowInsetsListener { v, insets ->
             val top = base + (if (showStatus) insets.getSystemWindowInsetTop() else 0)
@@ -573,6 +606,12 @@ class SettingsDialog(context: Context) : Dialog(context) {
                         View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
                 }
                 w.decorView.systemUiVisibility = fv
+                if (Build.VERSION.SDK_INT >= 30) {
+                    w.insetsController?.apply {
+                        if (!showDock) hide(android.view.WindowInsets.Type.navigationBars())
+                        if (!showStatus) hide(android.view.WindowInsets.Type.statusBars())
+                    }
+                }
             }
         }
         windowFocusListener = focusListener
