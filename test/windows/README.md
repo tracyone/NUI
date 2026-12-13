@@ -3,9 +3,10 @@ NUI GPS 模拟测试包（Windows / 32 位模拟器 / 兼容低版本 Android）
 
 文件说明
 --------
-gpsmock-debug.apk     GPS 模拟 App（纯 Java/Kotlin，无 native so，32/64 位通用）
+gpsmock-debug.apk     GPS 模拟 App v1.2（versionCode=3，含 NAVI 动作，纯 Java/Kotlin，32/64 位通用）
 gps_sim.bat           模拟定位控制脚本
 cruise_light_test.bat 巡航红绿灯往返测试脚本
+amap_navi_test.bat    高德导航 + 沿金凤路(含凤凰山隧道)行驶测试脚本
 diag.bat              一键诊断（地图不动时先跑这个）
 README.txt            本文件
 
@@ -39,6 +40,35 @@ lat/lon 同时用 --es（字符串）和 --ef latf/lonf（Float 兜底）两条�
 5) 红绿灯往返测试（默认每段 20 秒、10km/h）
      cruise_light_test.bat
      cruise_light_test.bat 90 63    （先跑这个让高德进入巡航态）
+
+高德导航行驶测试（普陀寺 -> 北理工，287 点 / 6156 m，默认 100km/h）
+--------------------------------------------------------------------
+用法：在本目录执行
+     amap_navi_test.bat                      默认 100 km/h
+     amap_navi_test.bat 80                   自定义速度
+     amap_navi_test.bat 100 127.0.0.1:5555   指定设备
+     amap_navi_test.bat 100 07               改用 10007（路线规划 + 5 秒倒计时）
+流程：mock 授权 -> 重启高德 -> 把当前位置设到普陀寺 -> 下发终点（NUI 真机验证过的
+10007 广播 + EXTRA_DLAT/EXTRA_DLON + 指定 AmapAutoBroadcastReceiver；失败再试 10038，
+最后才退到 androidauto://route Intent）-> 每秒沿折线推一个点直到终点。
+导航指令默认走 KEY_TYPE=10038（协议 4.1.3「传入终点直接导航」，没有倒计时）；
+加参数 07 则退回 KEY_TYPE=10007（会先进路线规划再 5 秒倒计时，便于改路线）。
+中途 Ctrl-C 停止后，记得执行  gps_sim.bat stop  释放模拟位置。
+与 amap_navi_test.py 逐点对比，路径最大偏差 0.14 m，终点精确落到目标点。
+
+已知限制（BlueStacks / Android 7.1，sdk 25）
+------------------------------------------
+这台模拟器的 am 没有 --ed（Double extra），高德的导航广播（10007 / 10038）
+需要 double 坐标，所以 shell 发不出去：am 会直接打印 usage。
+解决方式：gpsmock v3（versionCode=3 / versionName=1.2）加了两个动作，
+由 App 内部构造广播，shell 只用 --es 传字符串：
+     am startservice -n com.nui.gpsmock/.MockGpsService -a com.nui.gpsmock.NAVI \
+         --es dlat 22.362143 --es dlon 113.549863 --es dname BIT-Bus-Stop
+     （NAVI = KEY_TYPE 10007，NAVI38 = KEY_TYPE 10038，均为真机验证过的字段）
+首次使用先执行  gps_sim.bat install  覆盖安装 v3，脚本第 1 段会打印 versionCode。
+versionCode < 3 时脚本自动退回"广播 -> androidauto://route URI"老路径。
+走 URI 时 & 必须在 adb shell 层用单引号包住，否则 sh 会在 & 处截断命令，
+高德只收到半截 URI（症状：只把高德带到前台，不规划路线）。
 
 模拟位置授权（脚本自动判断）
 ---------------------------

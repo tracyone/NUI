@@ -5,6 +5,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.content.ComponentName
 import android.content.Intent
 import android.location.Location
 import android.location.LocationManager
@@ -79,8 +80,51 @@ class MockGpsService : Service() {
                 stopMoving()
                 Log.i(TAG, "STOP")
             }
+            ACTION_NAVI, ACTION_NAVI38 -> {
+                // 旧版 am 没有 --ed，shell 发不了 double extra，
+                // 所以由 App 内部构造 10007 / 10038 广播发给高德。
+                val dName = intent?.getStringExtra(EXTRA_DNAME) ?: "NUI-Target"
+                val dLat = intent?.getNum(EXTRA_DLAT, Double.NaN) ?: Double.NaN
+                val dLon = intent?.getNum(EXTRA_DLON, Double.NaN) ?: Double.NaN
+                if (dLat.isNaN() || dLon.isNaN()) {
+                    Log.w(TAG, "NAVI missing dlat/dlon: lat=$dLat lon=$dLon")
+                } else {
+                    sendAmapNavi(dName, dLat, dLon, toAmap38 = intent?.action == ACTION_NAVI38)
+                }
+            }
         }
         return START_STICKY
+    }
+
+    /** 构造并发送高德车机版导航广播（协议见 NUI docs/amap_auto_protocol.md） */
+    private fun sendAmapNavi(name: String, dLat: Double, dLon: Double, toAmap38: Boolean) {
+        val i = Intent(ACTION_AMAP_RECV).apply {
+            component = ComponentName(AMAP_PKG, AMAP_RCV)
+            setPackage(AMAP_PKG)
+            if (toAmap38) {
+                putExtra("KEY_TYPE", 10038)
+                putExtra("POINAME", name)
+                putExtra("LAT", dLat)
+                putExtra("LON", dLon)
+                putExtra("ENTRY_LAT", dLat)
+                putExtra("ENTRY_LON", dLon)
+                putExtra("DEV", 0)
+                putExtra("STYLE", 0)
+            } else {
+                putExtra("KEY_TYPE", 10007)
+                putExtra("EXTRA_DNAME", name)
+                putExtra("EXTRA_DLAT", dLat)
+                putExtra("EXTRA_DLON", dLon)
+                putExtra("ENTRY_LAT", dLat)
+                putExtra("ENTRY_LON", dLon)
+                putExtra("EXTRA_DEV", 0)
+                putExtra("EXTRA_M", -1)
+            }
+            putExtra("SOURCE_APP", "NUI")
+            addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
+        }
+        sendBroadcast(i)
+        Log.i(TAG, "NAVI sent KEY_TYPE=${if (toAmap38) 10038 else 10007} -> $name ($dLat,$dLon)")
     }
 
     /**
@@ -205,11 +249,19 @@ class MockGpsService : Service() {
         const val ACTION_SET = "com.nui.gpsmock.SET"
         const val ACTION_MOVE = "com.nui.gpsmock.MOVE"
         const val ACTION_STOP = "com.nui.gpsmock.STOP"
+        const val ACTION_NAVI = "com.nui.gpsmock.NAVI"
+        const val ACTION_NAVI38 = "com.nui.gpsmock.NAVI38"
         const val EXTRA_LAT = "lat"
         const val EXTRA_LON = "lon"
         const val EXTRA_LATF = "latf"
         const val EXTRA_LONF = "lonf"
         const val EXTRA_HEADING = "heading"
         const val EXTRA_SPEED = "speed"
+        const val EXTRA_DLAT = "dlat"
+        const val EXTRA_DLON = "dlon"
+        const val EXTRA_DNAME = "dname"
+        private const val AMAP_PKG = "com.autonavi.amapauto"
+        private const val AMAP_RCV = "com.autonavi.amapauto.adapter.internal.AmapAutoBroadcastReceiver"
+        private const val ACTION_AMAP_RECV = "AUTONAVI_STANDARD_BROADCAST_RECV"
     }
 }

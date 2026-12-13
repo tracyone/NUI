@@ -6,10 +6,14 @@ rem  NUI Launcher (Car) - Deploy & Logcat Capture
 rem  Pattern based on soda_deploy.bat
 rem
 rem  Usage:
-rem    nui_deploy.bat              -> arm32 + debug (32-bit, default)
-rem    nui_deploy.bat arm64        -> arm64 + debug
-rem    nui_deploy.bat release      -> arm32 + release (car, com.nui.launcher)
-rem    nui_deploy.bat arm64 release-> arm64 + release
+rem    nui_deploy.bat              -> arm32 + release (32-bit, default, com.nui.launcher)
+rem    nui_deploy.bat arm64        -> arm64 + release
+rem    nui_deploy.bat debug        -> arm32 + debug (com.nui.launcher.debug)
+rem    nui_deploy.bat arm64 debug  -> arm64 + debug
+rem
+rem  默认装 release 的原因：高德隧道播报是 setPackage("com.nui.launcher") 的定向广播，
+rem  debug 包名是 com.nui.launcher.debug，收不到这条广播；只有 release 包能收。
+rem  需要调 debug 包时显式传 debug。
 rem
 rem  NOTE: uninstall/clear ALWAYS targets the explicit PKG_NAME of the
 rem  selected build (debug = com.nui.launcher.debug, release = com.nui.launcher).
@@ -19,7 +23,8 @@ rem ===========================================================
 rem --- config ---
 set ADB_TARGET=-s 127.0.0.1:5555
 set FLAVOR=arm32
-set BUILD=debug
+rem 默认 release：debug 包（com.nui.launcher.debug）收不到高德定向隧道广播
+set BUILD=release
 if /I "%1"=="arm32" set FLAVOR=arm32
 if /I "%1"=="arm64" set FLAVOR=arm64
 if /I "%1"=="release" set BUILD=release
@@ -37,7 +42,7 @@ if /I "%BUILD%"=="release" (
 set MAIN_ACTIVITY=%PKG_NAME%/com.nui.launcher.MainActivity
 set LOG_FILE=/mnt/sdcard/nui_launcher.log
 set APK_SRC=app\build\outputs\apk\%FLAVOR%\%BUILD%\app-%FLAVOR%-%BUILD%.apk
-set APK_DST=%TEMP%\nui_launcher_debug.apk
+set APK_DST=%TEMP%\nui_launcher.apk
 rem --------------
 
 echo =====================================================
