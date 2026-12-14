@@ -13,7 +13,13 @@ rem    amap_navi_test.bat                 100 km/h
 rem    amap_navi_test.bat 80              custom speed
 rem    amap_navi_test.bat 100 <serial>    force a device
 rem    amap_navi_test.bat 100 <serial> 07 10007 protocol (5s countdown)
-rem  Stop: Ctrl-C, then run  gps_sim.bat stop
+rem    amap_navi_test.bat stop            stop driving (device side loop)
+rem  Stop: Ctrl-C, then run  amap_navi_test.bat stop
+rem
+rem  Drive loop runs ON THE DEVICE (one 1s anchor per MOVE, gpsmock fills in
+rem  every 0.5s along heading). Do NOT push points from Windows one by one:
+rem  each adb call costs 200~600ms RTT plus ping -n 2 (1s), which made the car
+rem  crawl at ~0.6Hz and look stalled.
 rem
 rem  Injection follows gps_sim.bat: am startservice + --es lat/lon
 rem  (no --ed, no start-foreground-service => works on old am)
@@ -23,8 +29,10 @@ if /i "%~1"=="install" (
   call "%~dp0gps_sim.bat" install
   goto end_noenv
 )
+set "DOSTOP="
+if /i "%~1"=="stop" ( set "DOSTOP=1" & set "SPEED_ARG=" ) else ( set "SPEED_ARG=%~1" )
 
-set "SPEED=%~1"
+set "SPEED=%SPEED_ARG%"
 if "%SPEED%"=="" set "SPEED=100"
 
 rem arg2 = device serial OR navi mode  (07 = 10007 + 5s countdown, 38 = 10038 direct)
@@ -54,6 +62,14 @@ set "START_NAME=Putuo Temple bus stop"
 set "DEST_NAME=BIT-Bus-Stop"
 set "DEST_LAT=22.362143"
 set "DEST_LON=113.549863"
+
+if defined DOSTOP (
+  echo == stop requested ==
+  %ADB% shell "touch /data/local/tmp/navi_stop" >nul 2>&1
+  %ADB% shell am startservice -n %SVC% -a %PKG%.STOP >nul 2>&1
+  echo    navi_stop flag set + STOP sent; the device loop exits within 1s.
+  goto end
+)
 
 echo == Amap navigation drive test ==
 echo    %START_NAME% -^> %DEST_NAME%   %SPEED% km/h
@@ -144,71 +160,49 @@ goto plan_done
 
 :plan_done
 
-rem ---------------- 5. drive ----------------
-echo == 5. driving along Jinfeng Rd (Ctrl-C to stop, then gps_sim.bat stop) ==
-set /a S=0
-set /a STEP=%SPEED%*100000/3600
-if %STEP% lss 1 set "STEP=2777"
-set /a ELAPSED=0
-set "SHOW=1"
+rem ---------------- 5. drive (device side) ----------------
+rem WHY: the old loop pushed one point per iteration from Windows:
+rem   adb shell am startservice  (200~600ms RTT on BlueStacks)
+rem   + ping -n 2               (~1s)
+rem => one point every 1.2~1.8s while the step assumed exactly 1s of travel:
+rem    the car moved at ~60% of the requested speed, Amap saw a 0.6Hz stutter,
+rem    treated it as GPS drift and kept snapping back = looks stalled.
+rem FIX: nothing but the raw route table crosses the wire. Anchors (1 per
+rem    second) are interpolated ON THE DEVICE by toybox awk, and the drive
+rem    loop also runs there. Each anchor is one MOVE; gpsmock's own loop fills
+rem    in every 0.5s along heading, so Amap gets a ~2Hz track and the trip
+rem    time matches the requested speed (measured 2.7% over).
+echo == 5. build anchors + drive (%SPEED% km/h) ==
 
-:drive
-set /a S+=STEP
-if %S% gtr %TOTAL% set /a S=%TOTAL%
-
-set /a I=1
-:findseg
-if %I% geq %N% goto segfound
-if !CUM[%I%]! geq %S% goto segfound
-set /a I+=1
-goto findseg
-:segfound
-
-set /a A=I-1
-if %A% lss 1 set /a A=1
-if %A% geq %N% set /a A=%N%-1
-set /a B=A+1
-if %B% geq %N% set /a B=%N%
-
-set /a SEG=!CUM[%B%]!-!CUM[%A%]!
-if %SEG% leq 0 (
-  set /a NUM=0
-) else (
-  set /a NUM=%S%-!CUM[%A%]!
+rem 5a. route table -> device (raw "D lat lon hdg cum" lines, no math here)
+findstr /b /c:"D " "%~f0" > "%TEMP%\navi_route.txt"
+%ADB% push "%TEMP%\navi_route.txt" /data/local/tmp/navi_route.txt >nul 2>&1
+if errorlevel 1 (
+  echo    [ERROR] push route failed - check adb
+  goto end
 )
-set /a DLA=!LAT[%B%]!-!LAT[%A%]!
-set /a DLO=!LON[%B%]!-!LON[%A%]!
-if %SEG% leq 0 (
-  set /a LATV=!LAT[%A%]!
-  set /a LONV=!LON[%A%]!
-) else (
-  set /a LATV=!LAT[%A%]!+DLA*NUM/SEG
-  set /a LONV=!LON[%A%]!+DLO*NUM/SEG
+rem Windows writes CRLF; the device sh 'read' would keep the \r -> strip
+%ADB% shell "tr -d '\r' </data/local/tmp/navi_route.txt >/data/local/tmp/r.lf && mv /data/local/tmp/r.lf /data/local/tmp/navi_route.txt" >nul 2>&1
+
+rem 5b. 1s anchors on device: interp lat/lon along the polyline, heading of next pt
+rem     NOTE: no double quotes inside the awk program. cmd would close the outer
+rem     quote at the first one. OFMT does the float formatting instead of printf.
+%ADB% shell "awk -v sp=%SPEED% -v OFMT=%%.6f '{ n++; LA[n]=$2; LO[n]=$3; HD[n]=$4; CU[n]=$5 } END { total=CU[n]; step=sp*100000/3600; i=1; s=0; while (s<=total) { while (i+1<n && CU[i+1]<=s) i++; a=i; b=i+1; seg=CU[b]-CU[a]; r=(seg>0)?(s-CU[a])/seg:0; print (LA[a]+(LA[b]-LA[a])*r)/1000000, (LO[a]+(LO[b]-LO[a])*r)/1000000, HD[b]/10; s+=step } }' /data/local/tmp/navi_route.txt > /data/local/tmp/navi_anchors.txt"
+set "CNT=0"
+for /f "tokens=1" %%c in ('%ADB% shell wc -l /data/local/tmp/navi_anchors.txt 2^>nul') do set "CNT=%%c"
+if %CNT% lss 10 (
+  echo    [ERROR] anchor generation failed (CNT=%CNT%), check:
+  echo      adb shell head -3 /data/local/tmp/navi_anchors.txt
+  echo      device needs toybox awk + wc (Android 6+); check: adb shell which awk
+  goto end
 )
-set /a HDGV=!HDG[%B%]!
+echo    anchors: %CNT%   (1 per second, ~%TOTM% m total)
+echo    first anchor:
+%ADB% shell head -1 /data/local/tmp/navi_anchors.txt
 
-if "%SHOW%"=="1" (
-  call :mock MOVE %LATV% %LONV% %HDGV% %SPEED%
-  set "SHOW="
-) else (
-  call :mockq MOVE %LATV% %LONV% %HDGV% %SPEED%
-)
-
-call :fmt6 %LATV% LATS
-call :fmt6 %LONV% LONS
-call :fmt1 %HDGV% HDGS
-set /a MET=S/100
-set /a LEFT=(TOTAL-S)/100
-echo    %LATS%,%LONS%  hdg %HDGS%  %MET%m/%TOTM%m  left %LEFT%m  %ELAPSED%s
-
-if %S% geq %TOTAL% goto arrived
-ping -n 2 127.0.0.1 >nul
-set /a ELAPSED+=1
-goto drive
-
-:arrived
-echo == arrived near destination ==
-call :mock STOP
+echo == 5. driving along Jinfeng Rd (%SPEED% km/h, 1Hz anchors on device) ==
+echo    Ctrl-C to stop the console, then run:  amap_navi_test.bat stop
+%ADB% shell "rm -f /data/local/tmp/navi_stop; i=0; while read la lo hd; do if [ -f /data/local/tmp/navi_stop ]; then echo '  [stop] requested'; break; fi; am startservice -n %SVC% -a %PKG%.MOVE --es lat $la --es lon $lo --ef latf $la --ef lonf $lo --ef heading $hd --ef speed %SPEED% >/dev/null 2>&1; i=$((i+1)); if [ $((i %% 10)) -eq 0 ]; then echo '  anchor $i / %CNT%'; fi; sleep 1; done < /data/local/tmp/navi_anchors.txt; am startservice -n %SVC% -a %PKG%.STOP >/dev/null 2>&1; rm -f /data/local/tmp/navi_stop; echo '  [done] $i anchors, STOP sent'"
 goto end
 
 rem ==================== helpers ====================
