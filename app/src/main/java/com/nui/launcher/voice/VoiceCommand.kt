@@ -51,6 +51,15 @@ object VoiceCommandParser {
     /** 语音界面的提示语标记：含这些词的整句丢弃 */
     private val HINT_MARKS = listOf("你可以说", "您可以说", "你可以试试", "您可以说", "例如", "比如说", "试试说")
 
+    /**
+     * 演示地名黑名单。
+     *
+     * 语音助手的"你可以说"提示里写死了「导航到百度国际大厦」这类示例，而且常常单独成行
+     * （"你可以说："那一行会被 [stripHints] 丢掉，剩下这行就成了一条"看起来像指令"的文字）。
+     * 命中就整条忽略，不交给高德搜，免得把演示文案变成一次真实导航。
+     */
+    private val DEMO_PLACE_BLACKLIST = listOf("百度国际大厦")
+
     /** 末尾的语气词/标点，避免地名里带上"吧""呢"之类 */
     private const val TAIL_PUNCT = "，。！？、,.!?;；:：\"'“”‘’ 　"
 
@@ -60,7 +69,7 @@ object VoiceCommandParser {
 
         findKeyword(text, NAV_KEYS)?.let { (index, key) ->
             val dest = trimTail(text.substring(index + key.length))
-            if (dest.isNotEmpty()) return navCommand(dest)
+            if (dest.isNotEmpty() && !isBlacklisted(dest)) return navCommand(dest)
         }
         findKeyword(text, OPEN_KEYS)?.let { (index, key) ->
             val name = trimTail(text.substring(index + key.length))
@@ -68,6 +77,10 @@ object VoiceCommandParser {
         }
         return null
     }
+
+    /** 命中演示地名：整条丢弃，不让提示文案变成一次真实导航 */
+    private fun isBlacklisted(dest: String): Boolean =
+        DEMO_PLACE_BLACKLIST.any { dest.contains(it, ignoreCase = true) }
 
     /**
      * 车身控制说法：整句里出现就交还给语音助手，NUI 不接管。
