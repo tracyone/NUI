@@ -572,7 +572,10 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** 点击切换：写 vendor 属性（1=内循环 / 0=外循环），成功后回读确认，再按真实状态更新图标 */
+    /**
+     * 点击切换：只写 vendor 属性（1=内循环 / 0=外循环），写完不回读。
+     * 图标先乐观切换给手感，真实状态交给负一屏那套 3 秒轮询去纠正；写失败才回退并提示。
+     */
     private fun toggleRecirc() {
         val iv = minusRecirc ?: return
         if (recircBusy) return
@@ -584,7 +587,7 @@ class MainActivity : AppCompatActivity() {
         }
         val target = if (cur) 0 else 1
         recircBusy = true
-        // 先乐观更新让手一碰就有反馈，回读结果再纠正
+        // 先乐观更新让手一碰就有反馈；不回读，等 3 秒轮询拿车机真实值
         recircInner = !cur
         applyRecircIcon()
         iv.animate().scaleX(0.86f).scaleY(0.86f).setDuration(90L).withEndAction {
@@ -593,17 +596,11 @@ class MainActivity : AppCompatActivity() {
         val app = applicationContext
         thread {
             val ok = CarProps.setInt(app, RECIRC_SERVICE, PROP_RECIRC_SET, 0, target)
-            // 部分车型只在回读属性上反映最终状态，写完回读一次
-            val now = if (ok) CarProps.getBool(app, RECIRC_SERVICE, PROP_RECIRC_ON, RECIRC_AREA) else null
             runOnUiThread {
                 recircBusy = false
-                recircInner = when {
-                    now != null -> now
-                    ok -> target == 1
-                    else -> cur   // 写失败：退回原状态
-                }
-                applyRecircIcon()
                 if (!ok) {
+                    recircInner = cur   // 写失败：退回原状态
+                    applyRecircIcon()
                     Toast.makeText(
                         this,
                         "切换" + (if (target == 1) "内循环" else "外循环") + "失败：" +
