@@ -187,7 +187,8 @@ class MainActivity : AppCompatActivity() {
     private var minusBar: LinearLayout? = null
     private var minusBtnPlay: ImageView? = null
     /** 负一屏底栏：内外循环按钮 + 当前状态（true=内循环，false=外循环，null=还读不到车机状态） */
-    private var minusRecirc: ImageView? = null
+    private var minusRecirc: android.view.View? = null
+    private var minusRecircIcon: ImageView? = null
     private var recircInner: Boolean? = null
     /** 车机读写是阻塞的（CarProps 内部最多等 5s 连接），同一时刻只允许一个后台任务 */
     private var recircBusy = false
@@ -264,6 +265,11 @@ class MainActivity : AppCompatActivity() {
         /** 回读真实状态用标准属性 HVAC_RECIRC_ON，area 117 */
         private const val PROP_RECIRC_ON = 354419976
         private const val RECIRC_AREA = 117
+        /** 内外循环底圆颜色：内循环蓝底、外循环全透明、读不到车机灰底（图标统一白色） */
+        /** 内循环：车身填蓝（成品图 ic_recirc_car_inner 已内置 #0A84FF） */
+        private const val RECIRC_FILL_INNER = 0xFF0A84FF.toInt()
+        /** 外循环 / 读不到车机：车身填灰（成品图 ic_recirc_car_outer 已内置 #8D9098） */
+        private const val RECIRC_FILL_IDLE = 0xFF8D9098.toInt()
 
         /** 语音命令进程级去重（见 lastVoiceCmdSt 注释） */
         private object St {
@@ -452,6 +458,7 @@ class MainActivity : AppCompatActivity() {
         }
         // 内外循环：显示当前状态（内=闭合环形箭头 / 外=车外进气箭头），点击切换
         minusRecirc = v.findViewById(R.id.minusRecirc)
+        minusRecircIcon = v.findViewById(R.id.minusRecircIcon)
         minusRecirc?.setOnClickListener { toggleRecirc() }
         applyRecircIcon()
         refreshRecircAsync()
@@ -527,13 +534,27 @@ class MainActivity : AppCompatActivity() {
 
     // ---------------- 负一屏底栏：空调内外循环 ----------------
 
-    /** 按当前状态换图标：内循环=闭合环形箭头，外循环=车外进气箭头；读不到状态时半透明 */
+    /**
+     * 不再画底圆，颜色直接填进车身内部（图标取自原车面板的车身剪影）：
+     *   内循环 = 蓝色(#0A84FF)车身
+     *   外循环 = 灰色(#5A5D63)车身
+     *   读不到车机 = 与自身外观一致，也是灰色车身
+     * 每帧重设 tint，所以点击切换可以立刻变色（乐观更新在 toggleRecirc 里）。
+     */
     private fun applyRecircIcon() {
-        val iv = minusRecirc ?: return
-        iv.setImageResource(
-            if (recircInner == true) R.drawable.ic_recirc_inner else R.drawable.ic_recirc_outer
+        val icon = minusRecircIcon ?: return
+        // 两套成品图（车身已染好色、箭头白色内置），直接换图，不做运行时 tint
+        icon.setImageResource(
+            if (recircInner == true) R.drawable.ic_recirc_car_inner else R.drawable.ic_recirc_car_outer
         )
-        iv.alpha = if (recircInner == null) 0.5f else 1f
+        icon.imageTintList = null
+        icon.alpha = 1f
+        minusRecirc?.background = null
+        minusRecirc?.contentDescription = when (recircInner) {
+            true -> "内循环（点击切换为外循环）"
+            false -> "外循环（点击切换为内循环）"
+            null -> "内外循环"
+        }
     }
 
     /** 后台回读真实状态（车机 binder 调用会阻塞，不能在主线程做） */

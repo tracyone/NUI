@@ -7,39 +7,43 @@ import android.content.ServiceConnection
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import java.lang.reflect.Method
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /**
- * 通过反射访问车机 CarService 的属性接口（Android 9 / SDK 28，Humax BHCN-T3103C）。
+ * 车机属性访问层（Android 9 / SDK 28，Humax BHCN-T3103C，伊兰特）。**专车专用，只走一条路**：
  *
- * 两条路都试，先成功的用：
- * A. `android.extension.car.CarEx.createCar(ctx, conn)` → `getCarManager("_cluster"/"cabin"/"hvac")`
- *    —— 这是 ROM 官方写法（CarManagerConnect 内部就是它）。缺点：Car 内部用
- *    `bindServiceAsUser(..., CURRENT_OR_SELF)`，普通第三方应用可能被拒，实测在车上 4 秒内收不到 onServiceConnected。
- * B. 自己 bindService(Intent("android.car.ICar").setPackage("com.android.car"))，拿到 ICar binder，
- *    `ICar.getCarService("property")` 取属性服务 binder，再用反射直接 new 出
- *    `CarPropertyManager` → `CarClusterManager` / `CarCabinManagerEx` / `CarHvacManagerEx`。
- *    —— 完全绕开 Car 的绑定逻辑和扩展管理器分发。
+ * `bindService(Intent("android.car.ICar").setPackage("com.android.car"))` → ICar binder
+ * → `ICar.getCarService("property")` → 反射 new `CarPropertyManager`
+ * → `CarClusterManager` / `CarCabinManagerEx` / `CarHvacManagerEx`。
  *
- * 每一步失败的原因都会累加到 [lastError]，UI 直接展示，方便上车定位。
+ * 不再尝试 ROM 官方的 `CarEx.createCar`：它内部用 `bindServiceAsUser(CURRENT_OR_SELF)` 绑定，
+ * 普通第三方 UID 会被拒，实测必然空等 3 秒才失败。这台车只有下面这条能通，
+ * 留着它只是白白拖慢冷启动后的第一次车控。
+ *
+ * 每次失败的原因都记在 [lastError]，UI 直接展示。
  */
 object CarProps {
     private const val TAG = "NUI.CarProps"
     private const val CAR_PACKAGE = "com.android.car"
     private const val CAR_ACTION = "android.car.ICar"
-    private const val TIMEOUT_SEC = 3L
+
+    /** 绑定 CarService 的超时：正常 100ms 内回调，2 秒只为兜住系统重启的极端情况 */
+    private const val BIND_TIMEOUT_SEC = 2L
+    /** 失败后的重连冷却，避免每次点击都白卡一次绑定 */
+    private const val RETRY_COOLDOWN_MS = 5_000L
 
     private var ready = false
-    private var initFailed = false
+    private var attemptAt = 0L
     private val managers = HashMap<String, Any?>()
     private val setIntMethods = HashMap<Class<*>, Method?>()
     private val getIntMethods = HashMap<Class<*>, Method?>()
     private val getBoolMethods = HashMap<Class<*>, Method?>()
 
-    /** 最近一次失败原因（含走过的每一步），成功初始化后清空 */
+    /** 最近一次失败原因（含走过的每一步），连上后清空 */
     @Volatile
     var lastError: String? = null
         private set
@@ -116,86 +120,32 @@ object CarProps {
 
     private fun manager(ctx: Context, service: String): Any? {
         managers[service]?.let { return it }
-        if (!ready && !initFailed) init(ctx)
+        ensureConnected(ctx)
         managers[service]?.let { return it }
-        if (!initFailed) note("拿不到管理器 service=$service")
+        if (ready) note("车机没有 $service 管理器")
         return null
     }
 
-    // ---------------- 初始化 ----------------
-
-    private fun init(ctx: Context) {
+    /** 懒连接 + 失败冷却重试；只在首次或掉线后真正干活，常态下是一次 HashMap 命中 */
+    @Synchronized
+    private fun ensureConnected(ctx: Context) {
+        if (ready && managers.isNotEmpty()) return
+        val now = SystemClock.elapsedRealtime()
+        if (attemptAt != 0L && now - attemptAt < RETRY_COOLDOWN_MS) return
+        attemptAt = now
         notes.clear()
-        // A：走 ROM 的 CarEx
-        val viaCarEx = runCatching { initViaCarEx(ctx) }.getOrNull()
-        if (viaCarEx == null) {
-            // B：自己绑 CarService
-            val viaSelfBind = runCatching { initViaSelfBind(ctx) }.getOrNull()
-            if (viaSelfBind == null) {
-                initFailed = true
-                lastError = notes.joinToString("｜")
-                Log.w(TAG, "初始化失败：$lastError")
-                return
-            }
-        }
-        ready = true
-        notes.clear()
-        lastError = null
-    }
-
-    /** 路线 A：CarEx.createCar(ctx, conn) + getCarManager */
-    private fun initViaCarEx(ctx: Context): Any? {
-        val cls = runCatching { Class.forName("android.extension.car.CarEx") }.getOrNull()
-        if (cls == null) {
-            note("A 没有 android.extension.car.CarEx")
-            return null
-        }
-        val latch = CountDownLatch(1)
-        val conn = object : ServiceConnection {
-            override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
-                latch.countDown()
-            }
-
-            override fun onServiceDisconnected(name: ComponentName?) {
-            }
-        }
-        val car = try {
-            cls.getMethod("createCar", Context::class.java, ServiceConnection::class.java)
-                .invoke(null, ctx.applicationContext, conn)
-        } catch (t: Throwable) {
-            note("A CarEx.createCar 调用失败：${rootCause(t)}")
-            return null
-        }
-        if (car == null) {
-            note("A CarEx.createCar 返回 null")
-            return null
-        }
-        // createCar 只是构造对象，不会绑定服务；必须显式 connect()（CarServiceConnection 也是这么做的）
-        try {
-            car.javaClass.getMethod("connect").invoke(car)
-        } catch (t: Throwable) {
-            note("A connect() 调用失败：${rootCause(t)}")
-            return null
-        }
-        if (!latch.await(TIMEOUT_SEC, TimeUnit.SECONDS)) {
-            note("A CarEx 连接超时(${TIMEOUT_SEC}s)")
-            return null
-        }
-        val gm = car.javaClass.getMethod("getCarManager", String::class.java)
-        for (svc in arrayOf(CLUSTER, CABIN, HVAC)) {
-            val m = runCatching { gm.invoke(car, svc) }.getOrNull()
-            if (m != null) managers[svc] = m
-        }
+        connect(ctx.applicationContext)
         if (managers.isEmpty()) {
-            note("A CarEx 已连接但所有管理器都为 null")
-            return null
+            lastError = notes.joinToString("｜").ifEmpty { "拿不到车控管理器" }
+            Log.w(TAG, "连接失败：$lastError")
+        } else {
+            ready = true
+            lastError = if (notes.isEmpty()) null else notes.joinToString("｜")
+            Log.i(TAG, "车控就绪：${managers.keys}")
         }
-        Log.i(TAG, "路线 A 成功：${managers.keys}")
-        return car
     }
 
-    /** 路线 B：自己 bindService ... 反射构造 CarPropertyManager + 各管理器 */
-    private fun initViaSelfBind(ctx: Context): Any? {
+    private fun connect(ctx: Context) {
         val latch = CountDownLatch(1)
         var binder: IBinder? = null
         val conn = object : ServiceConnection {
@@ -205,79 +155,118 @@ object CarProps {
             }
 
             override fun onServiceDisconnected(name: ComponentName?) {
+                // 车机服务重启：清掉旧管理器，下次调用自动重连
+                synchronized(this@CarProps) {
+                    ready = false
+                    managers.clear()
+                    attemptAt = 0L
+                }
+                Log.w(TAG, "CarService 断开，等待重连")
             }
         }
-        val intent = Intent(CAR_ACTION).setPackage(CAR_PACKAGE)
         val bound = try {
-            ctx.applicationContext.bindService(intent, conn, Context.BIND_AUTO_CREATE)
+            ctx.bindService(Intent(CAR_ACTION).setPackage(CAR_PACKAGE), conn, Context.BIND_AUTO_CREATE)
         } catch (t: Throwable) {
-            note("B bindService 抛异常：${rootCause(t)}")
-            return null
+            note("bindService 抛异常：${rootCause(t)}")
+            return
         }
         if (!bound) {
-            note("B bindService 返回 false（被系统拒绝绑定 $CAR_PACKAGE）")
-            return null
+            note("bindService 返回 false（被拒绑 $CAR_PACKAGE）")
+            return
         }
-        if (!latch.await(TIMEOUT_SEC + 2, TimeUnit.SECONDS) || binder == null) {
-            note("B 自建绑定超时(${TIMEOUT_SEC + 2}s)")
-            return null
+        if (!latch.await(BIND_TIMEOUT_SEC, TimeUnit.SECONDS) || binder == null) {
+            note("绑定 CarService 超时(${BIND_TIMEOUT_SEC}s)")
+            runCatching { ctx.unbindService(conn) }
+            return
         }
 
         // ICar.Stub.asInterface(binder) → getCarService("property")
         val icar = try {
-            val stub = Class.forName("android.car.ICar\$Stub")
-            stub.getMethod("asInterface", IBinder::class.java).invoke(null, binder)
+            Class.forName("android.car.ICar\$Stub")
+                .getMethod("asInterface", IBinder::class.java).invoke(null, binder)
         } catch (t: Throwable) {
-            note("B ICar.asInterface 失败：${rootCause(t)}")
-            return null
+            note("ICar.asInterface 失败：${rootCause(t)}")
+            return
         }
         val propBinder = try {
             icar?.javaClass?.getMethod("getCarService", String::class.java)
                 ?.invoke(icar, "property") as? IBinder
         } catch (t: Throwable) {
-            note("B getCarService(property) 失败：${rootCause(t)}")
-            return null
+            note("getCarService(property) 失败：${rootCause(t)}")
+            return
         }
         if (propBinder == null) {
-            note("B getCarService(property) 返回 null")
-            return null
+            note("getCarService(property) 返回 null")
+            return
         }
 
         val handler = Handler(Looper.getMainLooper())
         val propMgrCls = Class.forName("android.car.hardware.property.CarPropertyManager")
-        val propMgr = try {
+        val propMgr = runCatching {
             propMgrCls.getConstructor(
                 IBinder::class.java, Handler::class.java,
                 java.lang.Boolean.TYPE, String::class.java
             ).newInstance(propBinder, handler, false, "NUI")
+        }.recoverCatching {
+            // 少数固件只有三参构造
+            propMgrCls.getConstructor(
+                IBinder::class.java, Handler::class.java, java.lang.Boolean.TYPE
+            ).newInstance(propBinder, handler, false)
+        }.getOrElse {
+            note("new CarPropertyManager 失败：${rootCause(it)}")
+            return
+        }
+
+        // 仪表：CarClusterManager 是 CarPropertyManager 的薄封装，构造不出来就直接用 property manager，
+        // setIntProperty 走的是同一条 CarService 通道
+        runCatching { newCluster(propMgr) }
+            .onSuccess { managers[CLUSTER] = it }
+            .onFailure {
+                note("new CarClusterManager 失败，直连 CarPropertyManager：${rootCause(it)}")
+                managers[CLUSTER] = propMgr
+            }
+        putEx(ctx, CABIN, "android.extension.car.CarCabinManagerEx", propBinder, propMgr, handler)
+        putEx(ctx, HVAC, "android.extension.car.CarHvacManagerEx", propBinder, propMgr, handler)
+        Log.i(TAG, "连接结果：${managers.keys}")
+    }
+
+    /** 按可赋值性挑 CarClusterManager 的单参构造器（入参类型不一定与 proMgr 的类完全相等） */
+    private fun newCluster(propMgr: Any): Any {
+        val cls = Class.forName("android.extension.car.CarClusterManager")
+        val ctor = cls.constructors.firstOrNull {
+            it.parameterCount == 1 && it.parameterTypes[0].isInstance(propMgr)
+        } ?: throw NoSuchMethodException("CarClusterManager 没有可用的单参构造器")
+        return ctor.newInstance(propMgr)
+    }
+
+    /** Cabin / Hvac 扩展管理器：四参（IBinder, Context, CarPropertyManager, Handler），三参作兜底 */
+    private fun putEx(
+        ctx: Context,
+        svc: String,
+        clsName: String,
+        binder: IBinder,
+        propMgr: Any,
+        handler: Handler
+    ) {
+        val cls = try {
+            Class.forName(clsName)
         } catch (t: Throwable) {
-            note("B new CarPropertyManager 失败：${rootCause(t)}")
-            return null
+            note("没有 $clsName：${rootCause(t)}")
+            return
         }
-
-        val clusterCls = Class.forName("android.extension.car.CarClusterManager")
-        val cabinCls = Class.forName("android.extension.car.CarCabinManagerEx")
-        val hvacCls = Class.forName("android.extension.car.CarHvacManagerEx")
-        managers[CLUSTER] = runCatching {
-            clusterCls.getConstructor(propMgrCls).newInstance(propMgr)
-        }.onFailure { note("B new CarClusterManager 失败：${rootCause(it)}") }.getOrNull()
-        managers[CABIN] = runCatching {
-            cabinCls.getConstructor(
-                IBinder::class.java, Context::class.java, propMgrCls, Handler::class.java
-            ).newInstance(propBinder, ctx.applicationContext, propMgr, handler)
-        }.onFailure { note("B new CarCabinManagerEx 失败：${rootCause(it)}") }.getOrNull()
-        managers[HVAC] = runCatching {
-            hvacCls.getConstructor(
-                IBinder::class.java, Context::class.java, propMgrCls, Handler::class.java
-            ).newInstance(propBinder, ctx.applicationContext, propMgr, handler)
-        }.onFailure { note("B new CarHvacManagerEx 失败：${rootCause(it)}") }.getOrNull()
-
-        if (managers.isEmpty()) {
-            note("B 管理器全部构造失败")
-            return null
+        val pmCls = propMgr.javaClass
+        runCatching {
+            cls.getConstructor(
+                IBinder::class.java, Context::class.java, pmCls, Handler::class.java
+            ).newInstance(binder, ctx.applicationContext, propMgr, handler)
+        }.recoverCatching {
+            cls.getConstructor(Context::class.java, pmCls, Handler::class.java)
+                .newInstance(ctx.applicationContext, propMgr, handler)
+        }.onSuccess {
+            managers[svc] = it
+        }.onFailure {
+            note("new ${cls.simpleName} 失败：${rootCause(it)}")
         }
-        Log.i(TAG, "路线 B 成功：${managers.keys}")
-        return icar
     }
 
     private const val CLUSTER = "_cluster"

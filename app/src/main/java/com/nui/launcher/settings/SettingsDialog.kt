@@ -118,10 +118,6 @@ class SettingsDialog(context: Context) : Dialog(context) {
     private lateinit var optAutoMinusMinutes: View
     private lateinit var tvAutoMinusMinutesValue: TextView
 
-    // 地图调试项：仪表投屏 / 自动隧道模式（只验证车控属性能否生效，非正式功能）
-    private lateinit var checkClusterTest: TextView
-    private lateinit var checkTunnelTest: TextView
-
     /** 负一屏偏好（大号时钟 / 闲置自动进入 / 等待时间）变化后，由宿主刷新负一屏与空闲计时 */
     var onMinusPrefsChanged: (() -> Unit)? = null
 
@@ -259,29 +255,6 @@ class SettingsDialog(context: Context) : Dialog(context) {
         edMapLaunch.setOnFocusChangeListener { _, hasFocus -> if (!hasFocus) saveMapConfig() }
         edMapReturn.setOnEditorActionListener { _, _, _ -> saveMapConfig(); true }
         edMapReturn.setOnFocusChangeListener { _, hasFocus -> if (!hasFocus) saveMapConfig() }
-        // 地图调试项：点一下下发，再点一下撤销；下发后要等回读，因此走后台线程
-        checkClusterTest = findViewById(R.id.checkClusterTest)
-        checkTunnelTest = findViewById(R.id.checkTunnelTest)
-        findViewById<View>(R.id.optClusterTest).setOnClickListener {
-            Toast.makeText(context, "已下发，等待回读…", Toast.LENGTH_SHORT).show()
-            com.nui.launcher.car.CarDebugTests.toggleClusterTestAsync(context) { r ->
-                (context as? android.app.Activity)?.runOnUiThread {
-                    android.util.Log.i("NUI.CarDebugTests", "测试结果 ok=${r.ok} on=${r.on} msg=${r.msg}")
-                    runCatching { renderMapDebug() }
-                    Toast.makeText(context, r.msg, Toast.LENGTH_LONG).show()
-                }
-            }
-        }
-        findViewById<View>(R.id.optTunnelTest).setOnClickListener {
-            Toast.makeText(context, "已下发，等待回读…", Toast.LENGTH_SHORT).show()
-            com.nui.launcher.car.CarDebugTests.toggleTunnelTestAsync(context) { r ->
-                (context as? android.app.Activity)?.runOnUiThread {
-                    android.util.Log.i("NUI.CarDebugTests", "测试结果 ok=${r.ok} on=${r.on} msg=${r.msg}")
-                    runCatching { renderMapDebug() }
-                    Toast.makeText(context, r.msg, Toast.LENGTH_LONG).show()
-                }
-            }
-        }
         edMusicLaunch.setOnEditorActionListener { _, _, _ -> saveMusicConfig(); true }
         edMusicLaunch.setOnFocusChangeListener { _, hasFocus -> if (!hasFocus) saveMusicConfig() }
 
@@ -506,6 +479,29 @@ class SettingsDialog(context: Context) : Dialog(context) {
         render()
     }
 
+    /** 是否已把本弹窗挂成宿主 Activity 的子窗口（此时系统栏状态继承宿主，不再自己设置） */
+    private var attachedAsPanel = false
+
+    /**
+     * 把弹窗挂成宿主 Activity 的子窗口。
+     *
+     * 独立窗口（TYPE_APPLICATION）是新的 input window，系统会按"新窗口默认显示系统栏"重新
+     * 布局一帧；即使立刻调用 hide()，车机 Dock 也会先以退场动画冒出来一次（实测 insetsController
+     * 在 onCreate/show 时还是 PendingInsetsController，窗口根本没 attach，hide 只是排队）。子窗口
+     * 归属父窗口，宿主桌面已经是沉浸状态，系统不会为它重算系统栏。
+     */
+    private fun attachAsPanelWindow() {
+        val activity = context as? android.app.Activity ?: return
+        val token = activity.window?.decorView?.windowToken ?: return
+        val w = window ?: return
+        val lp = w.attributes
+        lp.token = token
+        lp.type = WindowManager.LayoutParams.TYPE_APPLICATION_PANEL
+        lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        w.attributes = lp
+        attachedAsPanel = true
+    }
+
     /**
      * 窗口属性必须在 Dialog 真正 addView 之前设好。
      * 之前只在 show() 里 super.show() 之后再改，系统会先按默认策略把弹窗画出来一帧
@@ -514,6 +510,7 @@ class SettingsDialog(context: Context) : Dialog(context) {
      */
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
         super.onCreate(savedInstanceState)
+        attachAsPanelWindow()
         window?.apply {
             setGravity(Gravity.END or Gravity.BOTTOM)
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
@@ -553,6 +550,13 @@ class SettingsDialog(context: Context) : Dialog(context) {
         val dm = context.resources.displayMetrics
         val base = (24 * dm.density).toInt()
 
+        if (attachedAsPanel) {
+            // 子窗口：系统栏完全继承宿主桌面（已按开关隐藏/显示），这里再写 systemUiVisibility=0
+            // 反而会清掉沉浸标志、把 Dock 拉起来。只按开关调整内容让位。
+            applyDockPadding(w, showStatus, showDock, base)
+            return
+        }
+
         if (showStatus) {
             w.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
         } else {
@@ -585,12 +589,7 @@ class SettingsDialog(context: Context) : Dialog(context) {
             }
         }
 
-        findViewById<View>(R.id.settingsRoot).setOnApplyWindowInsetsListener { v, insets ->
-            val top = base + (if (showStatus) insets.getSystemWindowInsetTop() else 0)
-            val bottom = base + (if (showDock) insets.getSystemWindowInsetBottom() else 0)
-            v.setPadding(base, top, base, bottom)
-            insets
-        }
+        applyDockPadding(w, showStatus, showDock, base)
         w.decorView.requestApplyInsets()
         // 弹窗获得焦点后重设（部分设备焦点变化后会恢复系统栏）
         windowFocusListener?.let { w.decorView.viewTreeObserver.removeOnWindowFocusChangeListener(it) }
@@ -616,6 +615,22 @@ class SettingsDialog(context: Context) : Dialog(context) {
         }
         windowFocusListener = focusListener
         w.decorView.viewTreeObserver.addOnWindowFocusChangeListener(focusListener)
+    }
+
+    /** 内容按系统栏开关让位：显示时留出系统栏高度，隐藏时只留基础边距 */
+    private fun applyDockPadding(
+        w: android.view.Window,
+        showStatus: Boolean,
+        showDock: Boolean,
+        base: Int,
+    ) {
+        findViewById<View>(R.id.settingsRoot).setOnApplyWindowInsetsListener { v, insets ->
+            val top = base + (if (showStatus) insets.getSystemWindowInsetTop() else 0)
+            val bottom = base + (if (showDock) insets.getSystemWindowInsetBottom() else 0)
+            v.setPadding(base, top, base, bottom)
+            insets
+        }
+        w.decorView.requestApplyInsets()
     }
 
     private fun selectTab(index: Int) = selectTab(index, UiTheme.isDark(context))
@@ -779,13 +794,6 @@ class SettingsDialog(context: Context) : Dialog(context) {
         tvMapAppValue.text = mapLabelProvider?.invoke().orEmpty()
         edMapLaunch.setText(UiTheme.mapLaunchDelaySec(context).toString())
         edMapReturn.setText(UiTheme.mapReturnDelaySec(context).toString())
-        renderMapDebug()
-    }
-
-    /** 调试项开关状态（只在当前进程内有效，重启即复位为关） */
-    private fun renderMapDebug() {
-        checkClusterTest.text = if (com.nui.launcher.car.CarDebugTests.isClusterOn()) "✓" else ""
-        checkTunnelTest.text = if (com.nui.launcher.car.CarDebugTests.isTunnelOn()) "✓" else ""
     }
 
     /** 更换绑定地图后刷新面板显示 */
@@ -908,15 +916,6 @@ class SettingsDialog(context: Context) : Dialog(context) {
         tvMapAppValue.setTextColor(p.value)
         findViewById<TextView>(R.id.tvMapAppHint).setTextColor(p.value)
         findViewById<TextView>(R.id.tvMapHint).setTextColor(p.value)
-        findViewById<TextView>(R.id.groupTitleMapDebug).setTextColor(p.value)
-        findViewById<View>(R.id.dividerMapDebug).setBackgroundColor(p.divider)
-        findViewById<TextView>(R.id.tvClusterTest).setTextColor(p.label)
-        findViewById<TextView>(R.id.tvClusterTestDesc).setTextColor(p.value)
-        findViewById<TextView>(R.id.tvTunnelTest).setTextColor(p.label)
-        findViewById<TextView>(R.id.tvTunnelTestDesc).setTextColor(p.value)
-        findViewById<TextView>(R.id.tvMapDebugHint).setTextColor(p.value)
-        findViewById<TextView>(R.id.checkClusterTest).setTextColor(p.accent)
-        findViewById<TextView>(R.id.checkTunnelTest).setTextColor(p.accent)
         edMapLaunch.setTextColor(p.label)
         edMapReturn.setTextColor(p.label)
         // 输入框背景跟随深浅色（浅色=浅灰底深字，深色=深灰底白字，否则深色下看不清）
