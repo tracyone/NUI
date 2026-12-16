@@ -232,6 +232,15 @@ class MusicHost(
             if (cover != null && lastCover == null && titleMatch) lastCover = cover
             // App 自己给的歌词最准：只要与当前歌匹配就采用（覆盖网易云/QQ 抓词的结果，
             // 解决"网络搜到的歌词经常是别首歌/翻唱版"的问题）
+            if (!lyric.isNullOrBlank()) {
+                val nKey = "${title.orEmpty()}|${lrcHash(lyric)}|$titleMatch"
+                if (nKey != lastNotifyLogKey) {
+                    lastNotifyLogKey = nKey
+                    Log.i(LSYNC, "NOTIFY pkg=$pkg title=\"${title.orEmpty()}\" current=\"$lastTitle\""
+                        + " titleMatch=$titleMatch hash=${lrcHash(lyric)} len=${lyric.length}"
+                        + (if (titleMatch) " 采用" else " 丢弃"))
+                }
+            }
             if (!lyric.isNullOrBlank() && titleMatch && lyric != lastLyricRaw) {
                 lastLyricRaw = lyric
                 val parsed = parseLrc(lyric)
@@ -258,6 +267,14 @@ class MusicHost(
     private var lastArtist: String = ""
     private var lastCover: android.graphics.Bitmap? = null
     private var lastLyricRaw: String? = null
+    /** 诊断日志去重：title|lyricHash，避免同一份 metadata 在每次 refresh 时刷屏 */
+    private var lastLyricSyncKey: String = ""
+    /** 诊断用实例号：进程内若有两个 MusicHost，会在日志的 iid= 上体现出来 */
+    private val diagId: String = Integer.toHexString(System.identityHashCode(this))
+    /** 诊断去重：被拒的 LYRIC 字段长度 */
+    private var lastRejectedLyricLen: Int = -1
+    /** 诊断去重：通知歌词日志 */
+    private var lastNotifyLogKey: String = ""
     /**
      * 封面缓冲期：切歌瞬间 MediaSession metadata 常先带 title、后带封面（甚至滞后几百 ms），
      * 若立即按"无封面"切紧凑布局，封面到达后又切回大布局，上下首之间会来回跳。
@@ -532,15 +549,28 @@ class MusicHost(
         val newArtist = md?.getString(MediaMetadata.METADATA_KEY_ARTIST)
         val newArt = md?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
         val newLyricRaw = lyricFromMetadata(md, controller.packageName ?: "")
+        val newLyricHash = lrcHash(newLyricRaw)
         // 切歌：title 变了就更新缓存，且主动丢掉旧歌词（避免酷我AIDL滞后时张冠李戴）
+        val prevTitleSnapshot = lastTitle
+        val prevLyricHash = lrcHash(lastLyricRaw)
         val songSwitched = newTitle != null && newTitle.isNotBlank() && newTitle != lastTitle
         if (songSwitched) {
             lastTitle = newTitle
             newArtist?.let { lastArtist = it }
             lastCover = newArt   // 切歌时重置封面：新歌没提供就设 null，让通知兜底获取
             lastCoverSetAt = android.os.SystemClock.elapsedRealtime()   // 记录切歌时刻，进入封面缓冲期
-            lastLyricRaw = newLyricRaw   // null 也接受 —— 新歌词没拿到时先清空，杜绝跨歌复用
-            lyricReason = ""             // 新歌重新判断原因，别沿用上一首的
+            // 防张冠李戴：酷我改包在自然过渡时会先把上一首的整份 LRC 塞进新歌 metadata
+            // （xx.log 21:56:54：Good Time -> Free Loop，recvHash 仍是 Good Time 的 0ab5252d）。
+            // 与上一首完全相同的歌词必然不是新歌的，直接丢掉，宁可先显示"加载中"也不显示错词。
+            val staleLyric = newLyricHash.isNotEmpty() && newLyricHash == prevLyricHash
+            if (staleLyric) {
+                lastLyricRaw = null
+                lyricReason = "歌词加载中（播放器仍在发上一首）"
+                Log.i(LSYNC, "STALE 丢弃与上一首相同的歌词 hash=$newLyricHash title=\"$newTitle\"")
+            } else {
+                lastLyricRaw = newLyricRaw   // null 也接受 —— 新歌词没拿到时先清空，杜绝跨歌复用
+                lyricReason = ""             // 新歌重新判断原因，别沿用上一首的
+            }
             // 同一 App 内切歌 controller 不变，上一首的位置基准必须作废，否则会拿旧进度推算新歌
             lastSeenState = PlaybackState.STATE_NONE
             frozenPosition = -1L
@@ -554,12 +584,40 @@ class MusicHost(
         val title = if (lastTitle.isNotBlank()) lastTitle else "未知歌曲"
         val artist = if (lastArtist.isNotBlank()) lastArtist else "未知艺术家"
         val art = lastCover
+        // ===== 歌词同步诊断（tag=NUI.LyricSync）：只记录"播放器发了什么 / NUI 收到什么"，
+        // 不改任何显示逻辑。判断依据：
+        //   SWITCH 行 newHash == prevHash → 播放器在新歌 metadata 里仍塞着上一首的 LRC（酷我的问题）；
+        //   SWITCH 行 newHash 不同、但后续 HL 仍从第一行开始 → 再看 META/HL 行是否 pos 与歌词时间轴错位（NUI/播放器上报进度的问题）。
+        val useLyricHash = lrcHash(lastLyricRaw)
+        val metaKey = "$title|$useLyricHash|$newLyricHash"
+        if (songSwitched) {
+            Log.i(LSYNC, "iid=$diagId SWITCH \"$prevTitleSnapshot\" -> \"$title\" | prevHash=${prevLyricHash.ifBlank{"无"}}"
+                + " recvHash=${newLyricHash.ifBlank{"无"}} sameAsPrev=${newLyricHash.isNotEmpty() && newLyricHash == prevLyricHash}"
+                + " | state=${controller.playbackState?.state} pos=${controller.playbackState?.position}"
+                + " dur=${md?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0}"
+                + " lyricLen=${newLyricRaw?.length ?: 0}")
+            lastLyricSyncKey = ""
+        }
+        if (metaKey != lastLyricSyncKey) {
+            lastLyricSyncKey = metaKey
+            Log.i(LSYNC, "iid=$diagId META pkg=${controller.packageName} title=\"$title\" artist=\"$artist\""
+                + " state=${controller.playbackState?.state} pos=${controller.playbackState?.position}"
+                + " 本次收到hash=${newLyricHash.ifBlank{"无"}} len=${newLyricRaw?.length ?: 0}"
+                + " 实际使用hash=${useLyricHash.ifBlank{"无"}}"
+                + " firstLine=\"${lrcFirstLine(lastLyricRaw)}\"")
+        }
         // 同步负一屏音乐区（歌名/歌手/封面/播放状态）
         onMinusMusic?.invoke(title, artist, art, isPlaying(controller.playbackState))
         // 歌词内容变化（切歌/重新抓词）才重置高亮；同歌词的重复渲染保留当前高亮，避免闪烁回 ♪
+        val prevLyrics = lyrics
         val recomputed = parseLrc(lastLyricRaw)
         if (recomputed.size != lyrics.size && recomputed.isNotEmpty()) {
             Log.d(TAG, "歌词解析 ${recomputed.size} 行，首行 ${recomputed.first().first}ms")
+        }
+        if (recomputed != prevLyrics) {
+            Log.i(LSYNC, "PARSE hash=$useLyricHash lines=${recomputed.size}"
+                + " first=${recomputed.firstOrNull()?.first ?: -1}ms"
+                + " last=${recomputed.lastOrNull()?.first ?: -1}ms")
         }
         if (recomputed != lyrics) lyricHighlight = -1
         lyrics = recomputed
@@ -1022,8 +1080,10 @@ class MusicHost(
         val pkg = currentController?.packageName ?: ""
         if (pkg.startsWith("cn.kuwo")) {
             Log.d(TAG, "maybeFetchLyric: 酷我走 media_session 歌词，跳过网络: $t - $lastArtist")
+            Log.i(LSYNC, "FETCH kuwo 跳过网络 key=\"$key\" 已解析行数=${lyrics.size} reason=$metaLyricReason")
             // 酷我只认改包注入的歌词：拿不到就把原因留在歌词框里，不再联网抓（避免抓到别的版本）
-            if (lyrics.isEmpty()) {
+            // 已经写明"歌词加载中/播放器仍在发上一首"时不要覆盖，那比通用原因更准确
+            if (lyrics.isEmpty() && lyricReason.isBlank()) {
                 lyricReason = metaLyricReason.ifBlank { "酷我没有提供歌词（可能装的不是改包）" }
                 updateLyricFloat()
             }
@@ -1316,6 +1376,7 @@ class MusicHost(
         globalFloatView?.let { old ->
             if (old !== lyricFloatView) runCatching { wm.removeView(old) }
         }
+        globalFloatOwner = this
         val percent = MusicHost.lyricBgAlpha(context)
         lastLyricBgAlpha = percent
         val bgAlpha = percent * 255 / 100   // 0-100% → 0-255，默认 80% ≈ 204
@@ -1528,6 +1589,8 @@ class MusicHost(
             runCatching { wm.removeView(it) }
             if (globalFloatView === it) globalFloatView = null
         }
+        // 释放"全局歌词窗主人"：另一个实例（如果还活着且可见）下一轮 tick 才能接手
+        if (globalFloatOwner === this) globalFloatOwner = null
         lyricFloatView = null
         karaokeView = null
         lyricFloatNext = null
@@ -1543,7 +1606,9 @@ class MusicHost(
     private fun updateLyricFloat() {
         // 无悬浮窗权限且已失败过一次：本次桌面停留期间直接跳过，别让 100ms 定时刷新反复抛异常
         if (lyricFloatDenied) return
-        // 窗口已被另一个 MusicHost 实例接管（进程内只允许一个歌词窗）：本地引用作废，按需重建
+        // 窗口已被另一个 MusicHost 实例接管（进程内只允许一个歌词窗）：本地引用作废，按需重建。
+        // 必须先做这一步再判断 owner：否则自己的旧窗体被新主人摘掉后引用还非空，
+        // 下次轮到自己当主人时不会重建，歌词窗就再也不出现了。
         if (lyricFloatView != null && globalFloatView !== lyricFloatView) {
             lyricFloatView = null
             karaokeView = null
@@ -1551,6 +1616,20 @@ class MusicHost(
             lyricFloatHandle = null
             lyricFloatAttached = false
             floatNightApplied = null
+        }
+        // 进程内可能有多个 MusicHost（两个 MainActivity 实例并存时各一个）。
+        // 全局歌词窗只能有一个"主人"：否则两边每个 tick 都会发现窗口不属于自己 → 摘掉重建，
+        // 窗口每秒被销毁重建 10 次，桌面歌词就一直在闪（日志里表现为 HL/META 成对重复）。
+        // 这里只让已经在负责显示的实例继续持有；它退到后台（desktopVisible=false）才允许接管。
+        val owner = globalFloatOwner
+        if (owner != null && owner !== this) {
+            // 主人必须"真的还在维护窗口"：可见 + tick 还在跑 + 没有被拒绝悬浮窗权限。
+            // 否则（activity 已退后台/已停 tick/无权限）立即让位，避免歌词窗再也不出现。
+            val ownerActive = owner.desktopVisible && owner.lyricTickRunning && !owner.lyricFloatDenied
+            if (ownerActive) return
+            globalFloatOwner = null
+            Log.i(LSYNC, "FLOAT 接管：旧实例 inactive visible=${owner.desktopVisible}"
+                + " tick=${owner.lyricTickRunning} denied=${owner.lyricFloatDenied}")
         }
         // 音乐 App 悬浮显示中：其界面已占据音乐窗口区域（含歌词），NUI 悬浮歌词再叠加会重复/遮挡
         if (!desktopVisible || !playingNow || musicFloatRequested) { hideLyricFloat(); return }
@@ -1584,6 +1663,7 @@ class MusicHost(
             }.isSuccess
             if (!added) {
                 if (globalFloatView === newView) globalFloatView = null
+                if (globalFloatOwner === this) globalFloatOwner = null
                 lyricFloatView = null
                 karaokeView = null
                 lyricFloatNext = null
@@ -1745,6 +1825,13 @@ class MusicHost(
             }
             return direct
         }
+        // 诊断：播放器确实发了 LYRIC 字段，但 NUI 因为"太短/没时间轴"没有采用。
+        // 记录长度和哈希，避免误判成"NUI 没收到歌词"。
+        if (direct != null && direct.length != lastRejectedLyricLen) {
+            lastRejectedLyricLen = direct.length
+            Log.i(LSYNC, "LYRIC 被拒 len=${direct.length} lrcLike=${LRC_LIKE.containsMatchIn(direct)}"
+                + " hash=${lrcHash(direct)} first=\"${lrcFirstLine(direct)}\" pkg=$pkg")
+        }
         // 2) Android 9+ 拿不到别的自定义 key：只能按"有没有 LYRIC 字段"给原因
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             metaLyricReason = if (direct != null) "歌词缺少时间轴，无法滚动"
@@ -1844,7 +1931,11 @@ class MusicHost(
         }
         // 播放位置早于首句歌词（前奏/无词段）：默认显示第一句
         if (idx < 0 && lyrics.isNotEmpty()) idx = 0
-        if (idx >= 0 && idx != lyricHighlight) lyricHighlight = idx
+        if (idx >= 0 && idx != lyricHighlight) {
+            lyricHighlight = idx
+            Log.i(LSYNC, "iid=$diagId HL idx=$idx pos=${pos}ms hash=${lrcHash(lastLyricRaw)}"
+                + " line=\"${lyrics[idx].second.take(24)}\"")
+        }
         updateLyricFloat()
         // 同步负一屏横条歌词（当前行 + 下一行）
         val i = lyricHighlight.coerceAtLeast(0)
@@ -1852,6 +1943,22 @@ class MusicHost(
             lyrics.getOrNull(i)?.second ?: "",
             lyrics.getOrNull(i + 1)?.second ?: "",
         )
+    }
+
+    /** 诊断用：歌词原文的短哈希（取 MD5 前 8 位）。
+     *  同一首歌每次拿到应一致；切歌后仍等于上一首的哈希 = 播放器把旧歌词又发了一遍。 */
+    private fun lrcHash(raw: String?): String {
+        if (raw.isNullOrEmpty()) return ""
+        return runCatching {
+            val d = java.security.MessageDigest.getInstance("MD5").digest(raw.toByteArray())
+            d.take(4).joinToString("") { "%02x".format(it) }
+        }.getOrDefault("")
+    }
+
+    /** 诊断用：歌词第一行（截断），便于人眼快速认出这是哪首歌 */
+    private fun lrcFirstLine(raw: String?): String {
+        if (raw.isNullOrBlank()) return ""
+        return raw.lineSequence().firstOrNull { it.isNotBlank() }?.take(32) ?: ""
     }
 
     private fun dp(v: Int): Int =
@@ -1877,7 +1984,11 @@ class MusicHost(
          * 两个重叠的歌词框（拖动后错开才被发现）。新窗口 addView 前先把这里记录的旧窗摘掉，保证全局只有一个。
          */
         private var globalFloatView: FrameLayout? = null
+        /** 进程内唯一歌词窗的当前主人：只允许它 add/update/remove，避免多实例互相抢窗导致闪烁 */
+        private var globalFloatOwner: MusicHost? = null
         private const val TAG = "MusicHost"
+        /** 歌词同步诊断专用 tag：adb logcat -s NUI.LyricSync（真机日志请按此过滤） */
+        private const val LSYNC = "NUI.LyricSync"
         private const val PREFS = "nui_music"
         private const val KEY_APP = "music_app"
         /** 自动启动音乐后，等 App 冷启动 + MediaSession 就绪再开始播放的延迟 */
