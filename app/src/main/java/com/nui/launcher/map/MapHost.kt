@@ -257,6 +257,9 @@ class MapHost(
 
     /** 高德浮窗当前是否已由我们发出 showmap 且未被 closeFloat 关闭 */
     private var floatBroadcastShown = false
+
+    /** 当前是否处于允许显示浮窗的状态（供手势等临时隐藏前判断是否需要恢复） */
+    fun isFloatEnabled(): Boolean = floatEnabled
     /** 最近一次实际发出的浮窗几何（外扩后的边界格式）与目标包名，用于 showmap 幂等去重 */
     private var lastShowX = Int.MIN_VALUE
     private var lastShowY = Int.MIN_VALUE

@@ -40,11 +40,14 @@ import com.nui.launcher.weather.WeatherActivity
 import com.nui.launcher.weather.WeatherSurfaceView
 import com.nui.launcher.weather.WeatherVoice
 import kotlin.concurrent.thread
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import com.nui.launcher.map.MapPickerDialog
 import com.nui.launcher.map.MapSources
 import com.nui.launcher.music.MusicHost
 import com.nui.launcher.nav.NavHost
 import com.nui.launcher.UiTheme
+import com.nui.launcher.voice.NuiTts
 import com.nui.launcher.voice.VoiceAssist
 import com.nui.launcher.voice.VoiceAssistBus
 
@@ -209,6 +212,14 @@ class MainActivity : AppCompatActivity() {
     /** LO / HI 档位：非 null 时优先于 acTempC 显示 */
     private var acTempExtreme: String? = null
     private var acBusy = false
+    /** 手势/语音写风速、温度的时间戳：短时间内忽略轮询旧回读，防止数字闪回 */
+    private var lastFanWriteAt = 0L
+    private var lastTempWriteAt = 0L
+    private val climateWriteLock = Any()
+    private var fanWriteBusy = false
+    private var pendingFanTarget: Int? = null
+    private var tempWriteBusy = false
+    private var pendingTempTarget: Float? = null
     private var minusRoot: View? = null
     private var minusBigClock: View? = null
     /** 大时钟手势：点按开日历 / 长按不松手拖动移动 / 长按松手进入调大小 */
@@ -290,6 +301,8 @@ class MainActivity : AppCompatActivity() {
         private const val AC_TEMP_AREA = 1
         /** 鼓风机风速回读 ID_ZONED_FAN_SPEED_SETPOINT，int，area 117；面板显示值 = 回读值 - 1（0=关） */
         private const val PROP_FAN_SPEED_RX = 356517120
+        /** 鼓风机风速写入 VENDOR_CANTX_HVAC_MAIN_BLOWER，int，area 0；值 = 显示值 + 1（1~8） */
+        private const val PROP_FAN_SPEED_SET = 557852680
         /** 内外循环底圆颜色：内循环蓝底、外循环全透明、读不到车机灰底（图标统一白色） */
         /** 内循环：车身填蓝（成品图 ic_recirc_car_inner 已内置 #0A84FF） */
         private const val RECIRC_FILL_INNER = 0xFF0A84FF.toInt()
@@ -598,14 +611,17 @@ class MainActivity : AppCompatActivity() {
             val fan = fanRaw?.let { raw ->
                 when {
                     raw <= 1 -> 0      // 回读 1（或 0）= 风机没开
-                    raw > 9 -> 0
-                    else -> raw - 1    // 原车面板口径：显示值 = 回读 - 1
+                    raw > 8 -> 0       // 面板有效回读 1~8，超过 8 视为无有效数据
+                    else -> raw - 1    // 原车面板口径：显示值 = 回读 - 1（0~7）
                 }
             }
             runOnUiThread {
                 recircBusy = false
                 recircInner = inner
-                fanLevel = fan
+                // 刚通过手势/语音写过风速：短时间内不拿旧回读覆盖乐观值，避免数字闪回
+                if (android.os.SystemClock.elapsedRealtime() - lastFanWriteAt > 1500L) {
+                    fanLevel = fan
+                }
                 applyRecircIcon()
                 applyFanUi()
             }
@@ -704,14 +720,16 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 acBusy = false
                 acOn = on
-                if (raw != null) {
+                if (raw != null &&
+                    android.os.SystemClock.elapsedRealtime() - lastTempWriteAt > 1500L
+                ) {
                     when (raw) {
                         1 -> { acTempExtreme = "LO"; acTempC = null }
                         254 -> { acTempExtreme = "HI"; acTempC = null }
                         else -> {
                             acTempExtreme = null
                             // 面板编码：℃ = raw/2 + 14（raw 6→17.0，26→27.0）
-                            acTempC = raw / 2f + 14f
+                            acTempC = (raw / 2f + 14f).coerceIn(17f, 27f)
                         }
                     }
                 }
@@ -1497,6 +1515,28 @@ class MainActivity : AppCompatActivity() {
      *  抬手即恢复。视频窗口很小且贴着右边缘，不拦的话横向拖动进度条会误触发翻页。 */
     private var videoTouchDown = false
 
+    /** 左右边缘上下滑调空调：候选方向（DOWN 在边缘中间区域）与已触发状态 */
+    private enum class ClimateSwipeSide { FAN, TEMP }
+    private var climateCandidate: ClimateSwipeSide? = null
+    private var climateActive = false
+    @Volatile private var climatePrefetch: ClimatePrefetch? = null
+
+    /** 手势按下时后台预读的当前空调值，避免用过期缓存作为滑动基准 */
+    private class ClimatePrefetch {
+        val latch = java.util.concurrent.CountDownLatch(1)
+        var fanBase: Int? = null
+        var tempBase: Float? = null
+    }
+    private var climateSide: ClimateSwipeSide? = null
+    private var climateDownX = 0f
+    private var climateDownY = 0f
+    private var climateFanBase = 0
+    private var climateFanTarget = 0
+    private var climateTempBase = 24f
+    private var climateTempTarget = 24f
+    private var climateRestoreMapFloat = false
+    private var climateRestoreMapDivider = false
+
     /** 双指水平滑动互换（地图/音乐栏）：桌面页两指一起水平滑超过阈值触发，与底部横条等效 */
     private var swapTwoFingerActive = false
     private var swapTwoFingerTriggered = false
@@ -1523,6 +1563,322 @@ class MainActivity : AppCompatActivity() {
         return r.contains(x.toInt(), y.toInt())
     }
 
+    // ---------------- 左右边缘上下滑：调风速 / 温度 ----------------
+
+    /** 触摸坐标转为根内容区坐标（扣除系统栏 padding） */
+    private fun rootPoint(rawX: Float, rawY: Float): FloatArray {
+        val loc = IntArray(2)
+        binding.root.getLocationOnScreen(loc)
+        return floatArrayOf(
+            rawX - loc[0] - binding.root.paddingLeft,
+            rawY - loc[1] - binding.root.paddingTop,
+        )
+    }
+
+    /** 左右边缘中间区域按下时记为候选；只有竖向滑动超过阈值才真正触发 */
+    private fun startClimateCandidate(ev: MotionEvent) {
+        climateCandidate = null
+        val p = rootPoint(ev.rawX, ev.rawY)
+        val lx = p[0]
+        val ly = p[1]
+        val vw = binding.root.width - binding.root.paddingLeft - binding.root.paddingRight
+        val vh = binding.root.height - binding.root.paddingTop - binding.root.paddingBottom
+        if (vw <= 0 || vh <= 0) return
+        if (ly < vh * 0.18f || ly > vh * 0.82f) return
+        val edge = 56f * resources.displayMetrics.density
+        climateCandidate = when {
+            lx <= edge -> ClimateSwipeSide.FAN          // 左侧：风速
+            lx >= vw - edge -> ClimateSwipeSide.TEMP    // 右侧：温度
+            else -> null
+        }
+        if (climateCandidate != null) {
+            climateDownX = ev.rawX
+            climateDownY = ev.rawY
+            prefetchClimateFor(climateCandidate!!)
+        }
+    }
+
+    /** 按下候选后立刻后台回读当前风速/温度，手势真正开始时优先用这个值作为基准 */
+    private fun prefetchClimateFor(side: ClimateSwipeSide) {
+        val pf = ClimatePrefetch()
+        climatePrefetch = pf
+        val app = applicationContext
+        thread {
+            if (side == ClimateSwipeSide.FAN) {
+                val raw = CarProps.getInt(app, RECIRC_SERVICE, PROP_FAN_SPEED_RX, RECIRC_AREA)
+                pf.fanBase = raw?.let { r ->
+                    when {
+                        r <= 1 -> 0
+                        r > 8 -> 0
+                        else -> r - 1
+                    }
+                }
+            } else {
+                val raw = CarProps.getInt(app, RECIRC_SERVICE, PROP_AC_TEMP_RX, AC_TEMP_AREA)
+                    ?: CarProps.getInt(app, RECIRC_SERVICE, PROP_AC_TEMP_SET, AC_TEMP_AREA)
+                pf.tempBase = raw?.let { r ->
+                    when (r) {
+                        1 -> 17f
+                        254 -> 27f
+                        else -> (r / 2f + 14f).coerceIn(17f, 27f)
+                    }
+                }
+            }
+            pf.latch.countDown()
+        }
+    }
+
+    private fun freshClimateBase(side: ClimateSwipeSide): Any? {
+        val pf = climatePrefetch ?: return null
+        return try {
+            if (!pf.latch.await(25, java.util.concurrent.TimeUnit.MILLISECONDS)) return null
+            if (side == ClimateSwipeSide.FAN) pf.fanBase else pf.tempBase
+        } catch (_: InterruptedException) {
+            null
+        }
+    }
+
+    private fun beginClimateGesture(ev: MotionEvent) {
+        val side = climateCandidate ?: return
+        climateCandidate = null
+        climateSide = side
+        climateActive = true
+        when (side) {
+            ClimateSwipeSide.FAN -> {
+                val fresh = if (android.os.SystemClock.elapsedRealtime() - lastFanWriteAt > 1500L) {
+                    freshClimateBase(ClimateSwipeSide.FAN) as? Int
+                } else null
+                val base = (fresh ?: fanLevel ?: 0).coerceIn(0, 7)
+                climateFanBase = base
+                climateFanTarget = base
+                // 桌面页（ViewPager 索引 1）左侧调整风速前先临时隐藏高德悬浮地图，避免盖住浮层
+                if (binding.viewPager.currentItem == 1 && ::mapHost.isInitialized) {
+                    climateRestoreMapFloat = mapHost.isFloatEnabled()
+                    climateRestoreMapDivider = mapHost.isDividerShown()
+                    mapHost.closeFloat()
+                    mapHost.setDividerVisible(false)
+                }
+                binding.climateOverlay.show(
+                    left = true,
+                    title = "风速",
+                    minValue = 0f,
+                    maxValue = 7f,
+                    suffix = "",
+                    majorTicks = 7,
+                    minorPerMajor = 2,
+                    value = climateFanTarget.toString(),
+                    progress = climateFanTarget / 7f,
+                )
+            }
+            ClimateSwipeSide.TEMP -> {
+                val fresh = if (android.os.SystemClock.elapsedRealtime() - lastTempWriteAt > 1500L) {
+                    freshClimateBase(ClimateSwipeSide.TEMP) as? Float
+                } else null
+                val base = (fresh ?: acTempC ?: when (acTempExtreme) {
+                    "LO" -> 17f
+                    "HI" -> 27f
+                    else -> 24f
+                }).coerceIn(17f, 27f)
+                climateTempBase = (base * 2f).roundToInt() / 2f
+                climateTempTarget = climateTempBase
+                binding.climateOverlay.show(
+                    left = false,
+                    title = "温度",
+                    minValue = 17f,
+                    maxValue = 27f,
+                    suffix = "°",
+                    majorTicks = 10,
+                    minorPerMajor = 2,
+                    value = formatClimateTemp(climateTempTarget),
+                    progress = (climateTempTarget - 17f) / 10f,
+                )
+            }
+        }
+        binding.root.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+    }
+
+    private fun updateClimateGesture(ev: MotionEvent) {
+        val side = climateSide ?: return
+        val dy = ev.rawY - climateDownY
+        val h = binding.root.height.toFloat().coerceAtLeast(1f)
+        when (side) {
+            ClimateSwipeSide.FAN -> {
+                // 全量程约半个屏幕高度，上滑增大、下滑减小
+                val step = h * 0.055f
+                val target = (climateFanBase + (-dy / step).roundToInt()).coerceIn(0, 7)
+                if (target != climateFanTarget) {
+                    climateFanTarget = target
+                    binding.root.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+                }
+            }
+            ClimateSwipeSide.TEMP -> {
+                // 每移动约 0.028 屏高变化 0.5℃
+                val step = h * 0.028f
+                val steps = (-dy / step).roundToInt()
+                val target = (climateTempBase + steps * 0.5f).coerceIn(17f, 27f)
+                if (abs(target - climateTempTarget) > 0.01f) {
+                    climateTempTarget = target
+                    binding.root.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+                }
+            }
+        }
+        val text = when (side) {
+            ClimateSwipeSide.FAN -> climateFanTarget.toString()
+            ClimateSwipeSide.TEMP -> formatClimateTemp(climateTempTarget)
+        }
+        val progress = when (side) {
+            ClimateSwipeSide.FAN -> climateFanTarget / 7f
+            ClimateSwipeSide.TEMP -> (climateTempTarget - 17f) / 10f
+        }
+        binding.climateOverlay.update(text, progress)
+    }
+
+    /** 手指抬起才提交最终值；ACTION_CANCEL 时取消不写 */
+    private fun finishClimateGesture(commit: Boolean) {
+        val side = climateSide
+        climateActive = false
+        climateSide = null
+        climateCandidate = null
+        binding.climateOverlay.hide()
+        if (::mapHost.isInitialized && (climateRestoreMapFloat || climateRestoreMapDivider)) {
+            val restore = binding.viewPager.currentItem == 1 && !isFinishing && !isDestroyed
+            if (restore) {
+                if (climateRestoreMapDivider) mapHost.setDividerVisible(true)
+                if (climateRestoreMapFloat) mapHost.showFloat(force = true)
+            }
+            climateRestoreMapFloat = false
+            climateRestoreMapDivider = false
+        }
+        if (!commit || side == null) return
+        when (side) {
+            ClimateSwipeSide.FAN -> {
+                if (climateFanTarget != climateFanBase) setFanTarget(climateFanTarget)
+            }
+            ClimateSwipeSide.TEMP -> {
+                if (abs(climateTempTarget - climateTempBase) > 0.01f) setTempTarget(climateTempTarget)
+            }
+        }
+    }
+
+    private fun formatClimateTemp(c: Float): String =
+        if (abs(c - c.roundToInt()) < 0.01f) "${c.roundToInt()}°"
+        else String.format(java.util.Locale.US, "%.1f°", c)
+
+    /** 风速乐观更新 + 后台写车机（写请求排队，连续操作以最后一次为准） */
+    private fun setFanTarget(level: Int) {
+        val target = level.coerceIn(0, 7)
+        fanLevel = target
+        applyFanUi()
+        lastFanWriteAt = android.os.SystemClock.elapsedRealtime()
+        synchronized(climateWriteLock) {
+            pendingFanTarget = target
+            if (fanWriteBusy) return
+            fanWriteBusy = true
+        }
+        val app = applicationContext
+        thread {
+            var lastSuccess: Int? = null
+            while (true) {
+                var exit = false
+                val writeValue: Int
+                synchronized(climateWriteLock) {
+                    val t = pendingFanTarget
+                    if (t == null) {
+                        fanWriteBusy = false
+                        exit = true
+                        writeValue = 0
+                    } else {
+                        pendingFanTarget = null
+                        writeValue = t
+                    }
+                }
+                if (exit) {
+                    val done = lastSuccess ?: return@thread
+                    runOnUiThread {
+                        // 队列已清空且当前显示值仍是本次成功值：说明这是最终设置结果
+                        if (fanLevel == done) {
+                            NuiTts(applicationContext).speak("风速设置到${done}档")
+                        }
+                    }
+                    return@thread
+                }
+                // 写 area 0，值为面板原始值 1~8（显示值 = 原始值 - 1）
+                val ok = CarProps.setInt(app, RECIRC_SERVICE, PROP_FAN_SPEED_SET, 0, (writeValue + 1).coerceIn(1, 8))
+                if (!ok) {
+                    lastSuccess = null
+                    runOnUiThread {
+                        lastFanWriteAt = 0L
+                        Toast.makeText(this, "风速设置失败：" + (CarProps.lastError ?: "未知原因"), Toast.LENGTH_SHORT).show()
+                        refreshRecircAsync()
+                    }
+                } else {
+                    lastSuccess = writeValue
+                }
+            }
+        }
+    }
+
+    /** 温度乐观更新 + 后台写车机（0.5℃ 步进，写 area 1） */
+    private fun setTempTarget(c: Float) {
+        val target = c.coerceIn(17f, 27f)
+        acTempExtreme = null
+        acTempC = target
+        applyAcUi()
+        lastTempWriteAt = android.os.SystemClock.elapsedRealtime()
+        synchronized(climateWriteLock) {
+            pendingTempTarget = target
+            if (tempWriteBusy) return
+            tempWriteBusy = true
+        }
+        val app = applicationContext
+        thread {
+            var lastSuccess: Float? = null
+            while (true) {
+                var exit = false
+                val writeTemp: Float
+                synchronized(climateWriteLock) {
+                    val t = pendingTempTarget
+                    if (t == null) {
+                        tempWriteBusy = false
+                        exit = true
+                        writeTemp = 0f
+                    } else {
+                        pendingTempTarget = null
+                        writeTemp = t
+                    }
+                }
+                if (exit) {
+                    val done = lastSuccess ?: return@thread
+                    runOnUiThread {
+                        // 队列已清空且当前显示值仍是本次成功值：说明这是最终设置结果
+                        val current = acTempC
+                        if (current != null && abs(current - done) < 0.01f) {
+                            val spoken = if (abs(done - done.roundToInt()) < 0.01f) {
+                                done.roundToInt().toString()
+                            } else {
+                                String.format(java.util.Locale.US, "%.1f", done)
+                            }
+                            NuiTts(applicationContext).speak("温度设置到${spoken}度")
+                        }
+                    }
+                    return@thread
+                }
+                val raw = ((writeTemp - 14f) * 2f).roundToInt().coerceIn(6, 26)
+                val ok = CarProps.setInt(app, RECIRC_SERVICE, PROP_AC_TEMP_SET, AC_TEMP_AREA, raw)
+                if (!ok) {
+                    lastSuccess = null
+                    runOnUiThread {
+                        lastTempWriteAt = 0L
+                        Toast.makeText(this, "温度设置失败：" + (CarProps.lastError ?: "未知原因"), Toast.LENGTH_SHORT).show()
+                        refreshAcAsync()
+                    }
+                } else {
+                    lastSuccess = writeTemp
+                }
+            }
+        }
+    }
+
     override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
         val action = ev.actionMasked
         val sw = resources.displayMetrics.widthPixels
@@ -1538,8 +1894,21 @@ class MainActivity : AppCompatActivity() {
                 if (videoTouchDown) binding.viewPager.isUserInputEnabled = false
                 swapTwoFingerActive = false
                 swapTwoFingerTriggered = false
+                // 左右边缘中间区域候选（竖向滑动才触发调空调）
+                climateActive = false
+                climateSide = null
+                binding.climateOverlay.hide()
+                if (!videoTouchDown && binding.multiBar.visibility != View.VISIBLE &&
+                    clockEditScrim?.visibility != View.VISIBLE &&
+                    !inVideoOverlayTouch(ev.rawX, ev.rawY)
+                ) {
+                    startClimateCandidate(ev)
+                } else {
+                    climateCandidate = null
+                }
             }
             android.view.MotionEvent.ACTION_POINTER_DOWN -> {
+                climateCandidate = null
                 // 第二指按下：桌面页、非视频窗口、非边缘手势，且两指中心落在音乐面板（右栏）内
                 // 才进入双指互换检测。地图区域的双指留给地图自身缩放，不在这里接管。
                 if (ev.pointerCount >= 2 && binding.viewPager.currentItem == 1 &&
@@ -1559,6 +1928,27 @@ class MainActivity : AppCompatActivity() {
                 if (now - lastActiveResetMs > 2_000L) {
                     lastActiveResetMs = now
                     onUserActive()
+                }
+                // 左右边缘上下滑：已触发则更新数值；候选状态超过阈值后接管本手势
+                if (climateActive) {
+                    updateClimateGesture(ev)
+                    return true
+                }
+                if (climateCandidate != null && ev.pointerCount == 1) {
+                    val dx = ev.rawX - climateDownX
+                    val dy = ev.rawY - climateDownY
+                    if (abs(dy) > touchSlop && abs(dy) > abs(dx) * 1.5f) {
+                        val cancel = android.view.MotionEvent.obtain(ev)
+                        cancel.action = android.view.MotionEvent.ACTION_CANCEL
+                        super.dispatchTouchEvent(cancel)
+                        cancel.recycle()
+                        beginClimateGesture(ev)
+                        updateClimateGesture(ev)
+                        return true
+                    } else if (abs(dx) > touchSlop) {
+                        // 横向滑动交给翻页/原有边缘手势
+                        climateCandidate = null
+                    }
                 }
                 // 双指水平滑动：两指中心位移超过阈值 → 地图与音乐栏左右互换（与底部横条等效）
                 if (swapTwoFingerActive && ev.pointerCount >= 2) {
@@ -1592,6 +1982,7 @@ class MainActivity : AppCompatActivity() {
                 if (edgeTriggered) return true
             }
             android.view.MotionEvent.ACTION_POINTER_UP -> {
+                climateCandidate = null
                 // 一根手指抬起：结束双指互换手势
                 if (swapTwoFingerActive) {
                     swapTwoFingerActive = false
@@ -1599,6 +1990,11 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                if (climateActive) {
+                    finishClimateGesture(action == android.view.MotionEvent.ACTION_UP)
+                    return true
+                }
+                climateCandidate = null
                 if (videoTouchDown) {
                     videoTouchDown = false
                     binding.viewPager.isUserInputEnabled = true
@@ -2200,6 +2596,9 @@ class MainActivity : AppCompatActivity() {
         navInfoHost?.queryDayNight()
         // 回前台重启闲置自动进入负一屏计时
         setupAutoMinusTimer()
+        // 回前台刷新空调状态/风速，保证任意页边缘手势用的是当前值
+        refreshRecircAsync()
+        refreshAcAsync()
         // 设置页可能改了 Dock 形态/图标比例，返回时刷新
         applyDockStyle()
         renderDock()

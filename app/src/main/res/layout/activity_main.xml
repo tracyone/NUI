@@ -166,4 +166,11 @@
             android:layout_marginEnd="16dp"
             android:elevation="24dp" />
     </FrameLayout>
+
+    <!-- 左右边缘上下滑调空调的半透明浮层（平时 GONE，手势触发时显示） -->
+    <com.nui.launcher.climate.ClimateSwipeOverlay
+        android:id="@+id/climateOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
 </FrameLayout>
