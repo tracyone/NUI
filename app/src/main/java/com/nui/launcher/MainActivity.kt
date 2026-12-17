@@ -32,6 +32,7 @@ import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
 import com.google.android.material.card.MaterialCardView
 import com.nui.launcher.car.CarProps
+import com.nui.launcher.climate.ClimateHost
 import com.nui.launcher.databinding.ActivityMainBinding
 import com.nui.launcher.map.MapHost
 import com.nui.launcher.weather.WeatherFetcher
@@ -189,11 +190,25 @@ class MainActivity : AppCompatActivity() {
     /** 负一屏底栏：内外循环按钮 + 当前状态（true=内循环，false=外循环，null=还读不到车机状态） */
     private var minusRecirc: android.view.View? = null
     private var minusRecircIcon: ImageView? = null
+    private var minusFanSpeed: TextView? = null
+    /** 当前风速档位（面板口径：0=关，1~8）；null=还读不到 */
+    private var fanLevel: Int? = null
     private var recircInner: Boolean? = null
     /** 车机读写是阻塞的（CarProps 内部最多等 5s 连接），同一时刻只允许一个后台任务 */
     private var recircBusy = false
     /** 负一屏 1s 轮询计数：每 3 拍回读一次内外循环状态，跟随车机面板/语音的改动 */
     private var recircTick = 0
+    /** 负一屏底栏：空调状态按钮（A/C 开关 + 当前设定温度），点击打开系统空调面板 */
+    private var minusAcBox: android.view.View? = null
+    private var minusAcState: TextView? = null
+    private var minusAcTemp: TextView? = null
+    /** 车机回读的空调状态：null=还读不到 */
+    private var acOn: Boolean? = null
+    /** 当前设定温度（℃）；null=未知 */
+    private var acTempC: Float? = null
+    /** LO / HI 档位：非 null 时优先于 acTempC 显示 */
+    private var acTempExtreme: String? = null
+    private var acBusy = false
     private var minusRoot: View? = null
     private var minusBigClock: View? = null
     /** 大时钟手势：点按开日历 / 长按不松手拖动移动 / 长按松手进入调大小 */
@@ -265,6 +280,16 @@ class MainActivity : AppCompatActivity() {
         /** 回读真实状态用标准属性 HVAC_RECIRC_ON，area 117 */
         private const val PROP_RECIRC_ON = 354419976
         private const val RECIRC_AREA = 117
+        /** 空调状态/温度回读（见《车机空调_接口逆向分析.md》§3） */
+        /** 标准属性 ID_ZONED_AC_ON，boolean，area 117 */
+        private const val PROP_AC_ON = 354419973
+        /** vendor 回读 VENDOR_CANRX_HVAC_TEMPERATURE_C，area 1（主驾）；编码同 TX：(℃-14)*2，1=LO 254=HI */
+        private const val PROP_AC_TEMP_RX = 624959489
+        /** vendor 设置值 VENDOR_CANTX_HVAC_TEMPERATURE_C，area 1，仅回读作兜底 */
+        private const val PROP_AC_TEMP_SET = 624961539
+        private const val AC_TEMP_AREA = 1
+        /** 鼓风机风速回读 ID_ZONED_FAN_SPEED_SETPOINT，int，area 117；面板显示值 = 回读值 - 1（0=关） */
+        private const val PROP_FAN_SPEED_RX = 356517120
         /** 内外循环底圆颜色：内循环蓝底、外循环全透明、读不到车机灰底（图标统一白色） */
         /** 内循环：车身填蓝（成品图 ic_recirc_car_inner 已内置 #0A84FF） */
         private const val RECIRC_FILL_INNER = 0xFF0A84FF.toInt()
@@ -459,9 +484,18 @@ class MainActivity : AppCompatActivity() {
         // 内外循环：显示当前状态（内=闭合环形箭头 / 外=车外进气箭头），点击切换
         minusRecirc = v.findViewById(R.id.minusRecirc)
         minusRecircIcon = v.findViewById(R.id.minusRecircIcon)
+        minusFanSpeed = v.findViewById(R.id.minusFanSpeed)
         minusRecirc?.setOnClickListener { toggleRecirc() }
         applyRecircIcon()
+        applyFanUi()
         refreshRecircAsync()
+        // 空调状态按钮：显示 A/C 开关 + 当前设定温度，点击打开系统空调面板
+        minusAcBox = v.findViewById(R.id.minusAcBox)
+        minusAcState = v.findViewById(R.id.minusAcState)
+        minusAcTemp = v.findViewById(R.id.minusAcTemp)
+        minusAcBox?.setOnClickListener { openClimatePanel() }
+        applyAcUi()
+        refreshAcAsync()
         // 底部 6 个按钮放大选择：按住放大、滑动切换、松手执行；快速单击仍直行
         setupMinusMagnifySelect(listOf(
             v.findViewById(R.id.btnMinusPrev),
@@ -550,11 +584,7 @@ class MainActivity : AppCompatActivity() {
         icon.imageTintList = null
         icon.alpha = 1f
         minusRecirc?.background = null
-        minusRecirc?.contentDescription = when (recircInner) {
-            true -> "内循环（点击切换为外循环）"
-            false -> "外循环（点击切换为内循环）"
-            null -> "内外循环"
-        }
+        applyFanUi()
     }
 
     /** 后台回读真实状态（车机 binder 调用会阻塞，不能在主线程做） */
@@ -564,12 +594,37 @@ class MainActivity : AppCompatActivity() {
         val app = applicationContext
         thread {
             val inner = CarProps.getBool(app, RECIRC_SERVICE, PROP_RECIRC_ON, RECIRC_AREA)
+            val fanRaw = CarProps.getInt(app, RECIRC_SERVICE, PROP_FAN_SPEED_RX, RECIRC_AREA)
+            val fan = fanRaw?.let { raw ->
+                when {
+                    raw <= 1 -> 0      // 回读 1（或 0）= 风机没开
+                    raw > 9 -> 0
+                    else -> raw - 1    // 原车面板口径：显示值 = 回读 - 1
+                }
+            }
             runOnUiThread {
                 recircBusy = false
                 recircInner = inner
+                fanLevel = fan
                 applyRecircIcon()
+                applyFanUi()
             }
         }
+    }
+
+    /** 内外循环按钮下方的风速数字：0=关或读不到（次级色），有风=主文字色 */
+    private fun applyFanUi() {
+        val tv = minusFanSpeed ?: return
+        val level = fanLevel ?: 0
+        tv.text = level.toString()
+        // 白底黑边由 StrokeTextView + 图标 vector 自带，不跟主题变色
+        tv.setTextColor(0xFFFFFFFF.toInt())
+        val rec = when (recircInner) {
+            true -> "内循环（点击切换为外循环）"
+            false -> "外循环（点击切换为内循环）"
+            null -> "内外循环"
+        }
+        minusRecirc?.contentDescription = "$rec，风速 $level"
     }
 
     /**
@@ -612,6 +667,66 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // ---------------- 负一屏底栏：空调状态 + 温度 ----------------
+
+    /** 按当前回读状态刷新空调按钮文字与颜色（A/C 开=蓝，关=主文字色，未知=--） */
+    private fun applyAcUi() {
+        val state = minusAcState ?: return
+        val temp = minusAcTemp ?: return
+        val pal = UiTheme.palette(this)
+        val on = acOn
+        state.text = when (on) {
+            true -> "A/C 开"
+            false -> "A/C 关"
+            null -> "A/C"
+        }
+        val tempText = acTempExtreme ?: acTempC?.let { c ->
+            if (c % 1f == 0f) "${c.toInt()}°" else "%.1f°".format(c)
+        } ?: "--"
+        temp.text = tempText
+        val color = if (on == true) 0xFF0A84FF.toInt() else pal.textPrimary
+        state.setTextColor(color)
+        temp.setTextColor(color)
+        state.setShadowLayer(4f, 0f, 2f, 0x66000000.toInt())
+        temp.setShadowLayer(4f, 0f, 2f, 0x66000000.toInt())
+        minusAcBox?.contentDescription = "空调 $tempText ${state.text}，点击打开空调面板"
+    }
+
+    /** 后台回读空调状态与温度（binder 阻塞，不能放主线程） */
+    private fun refreshAcAsync() {
+        if (acBusy) return
+        acBusy = true
+        val app = applicationContext
+        thread {
+            val on = CarProps.getBool(app, RECIRC_SERVICE, PROP_AC_ON, RECIRC_AREA)
+            val raw = CarProps.getInt(app, RECIRC_SERVICE, PROP_AC_TEMP_RX, AC_TEMP_AREA)
+                ?: CarProps.getInt(app, RECIRC_SERVICE, PROP_AC_TEMP_SET, AC_TEMP_AREA)
+            runOnUiThread {
+                acBusy = false
+                acOn = on
+                if (raw != null) {
+                    when (raw) {
+                        1 -> { acTempExtreme = "LO"; acTempC = null }
+                        254 -> { acTempExtreme = "HI"; acTempC = null }
+                        else -> {
+                            acTempExtreme = null
+                            // 面板编码：℃ = raw/2 + 14（raw 6→17.0，26→27.0）
+                            acTempC = raw / 2f + 14f
+                        }
+                    }
+                }
+                applyAcUi()
+            }
+        }
+    }
+
+    /** 点击空调按钮：打开系统空调面板（同应用网格里的「空调」入口） */
+    private fun openClimatePanel() {
+        if (!ClimateHost.open(this)) {
+            Toast.makeText(this, getString(R.string.climate_open_failed), Toast.LENGTH_SHORT).show()
+        }
+    }
+
     /** 启动负一屏进度轮询（幂等：Activity 重建时复用同一个 runnable） */
     private fun startMinusProgressTick() {
         if (minusProgressTick != null) return
@@ -630,7 +745,10 @@ class MainActivity : AppCompatActivity() {
         val root = minusRoot ?: return
         if (!root.isShown) return
         // 内外循环状态：每 3 秒回读一次，跟随车机面板/语音对内外循环的改动（后台线程，避免 binder 阻塞 UI）
-        if (++recircTick % 3 == 0) refreshRecircAsync()
+        if (++recircTick % 3 == 0) {
+            refreshRecircAsync()
+            refreshAcAsync()
+        }
         val bar = root.findViewById<android.widget.SeekBar>(R.id.minusProgress) ?: return
         // 农历/节日/节气按天刷新（每秒 tick 里做日期比较，跨天才真正重算）
         updateMinusLunar()
@@ -922,6 +1040,9 @@ class MainActivity : AppCompatActivity() {
         minusRoot?.findViewById<ImageView>(R.id.btnMinusPrev)?.imageTintList = whiteTint
         minusRoot?.findViewById<ImageView>(R.id.btnMinusPlay)?.imageTintList = whiteTint
         minusRoot?.findViewById<ImageView>(R.id.btnMinusNext)?.imageTintList = whiteTint
+        // 空调按钮颜色也随深浅色主题重算
+        applyAcUi()
+        applyFanUi()
     }
 
     /** 应用负一屏偏好：大号时钟玻璃效果 + 恢复位置/字号 + 重置闲置自动进入计时 */

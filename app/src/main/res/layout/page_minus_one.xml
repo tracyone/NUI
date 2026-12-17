@@ -180,12 +180,77 @@
             android:gravity="center"
             android:orientation="vertical">
 
+            <!-- 上：风扇图标 + 风速数字（都是白底黑边）。
+                 车机面板口径：回读值 - 1，0=关 / 读不到。数据来自 ID_ZONED_FAN_SPEED_SETPOINT，area 117，3 秒轮询 -->
+            <LinearLayout
+                android:id="@+id/minusFanRow"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <ImageView
+                    android:id="@+id/minusFanIcon"
+                    android:layout_width="18dp"
+                    android:layout_height="18dp"
+                    android:layout_marginEnd="1dp"
+                    android:contentDescription="风速"
+                    android:src="@drawable/ic_fan_outline" />
+
+                <com.nui.launcher.StrokeTextView
+                    android:id="@+id/minusFanSpeed"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:includeFontPadding="false"
+                    android:text="0"
+                    android:textColor="#FFFFFF"
+                    android:textSize="14sp"
+                    android:textStyle="bold"
+                    tools:text="3" />
+            </LinearLayout>
+
             <ImageView
                 android:id="@+id/minusRecircIcon"
                 android:layout_width="44dp"
-                android:layout_height="26dp"
+                android:layout_height="24dp"
                 android:scaleType="fitCenter"
                 android:src="@drawable/ic_recirc_car_outer" />
+        </LinearLayout>
+
+        <!-- 空调状态 + 当前温度：上= A/C 开/关，下= 设定温度（LO / HI / 23.5°），
+             数据来自车机 HVAC 属性（3 秒轮询），点击打开系统空调面板。 -->
+        <LinearLayout
+            android:id="@+id/minusAcBox"
+            android:layout_width="wrap_content"
+            android:layout_height="44dp"
+            android:layout_marginEnd="14dp"
+            android:clickable="true"
+            android:contentDescription="空调"
+            android:focusable="true"
+            android:gravity="center"
+            android:minWidth="44dp"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/minusAcState"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:includeFontPadding="false"
+                android:text="A/C"
+                android:textSize="12sp"
+                android:textStyle="bold"
+                tools:text="A/C 开" />
+
+            <TextView
+                android:id="@+id/minusAcTemp"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="1dp"
+                android:includeFontPadding="false"
+                android:text="--"
+                android:textSize="18sp"
+                android:textStyle="bold"
+                tools:text="23.5°" />
         </LinearLayout>
 
         <!-- 当前速度 + 限速：固定在三个快捷圆右侧（不随限速有无移动），
