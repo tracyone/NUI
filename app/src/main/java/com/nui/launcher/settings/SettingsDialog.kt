@@ -470,6 +470,23 @@ class SettingsDialog(context: Context) : Dialog(context) {
             onMusicFloatChanged?.invoke()   // 复用同一个"音乐浮窗/歌词刷新"回调
         }
         renderDesktopLyric()
+        // 桌面歌词样式：白天 / 晚上 / 跟随桌面外观
+        findViewById<View>(R.id.optLyricStyleDay).setOnClickListener {
+            MusicHost.setLyricStyle(context, MusicHost.LYRIC_STYLE_DAY)
+            renderLyricStyle()
+            onMusicFloatChanged?.invoke()
+        }
+        findViewById<View>(R.id.optLyricStyleNight).setOnClickListener {
+            MusicHost.setLyricStyle(context, MusicHost.LYRIC_STYLE_NIGHT)
+            renderLyricStyle()
+            onMusicFloatChanged?.invoke()
+        }
+        findViewById<View>(R.id.optLyricStyleFollow).setOnClickListener {
+            MusicHost.setLyricStyle(context, MusicHost.LYRIC_STYLE_FOLLOW)
+            renderLyricStyle()
+            onMusicFloatChanged?.invoke()
+        }
+        renderLyricStyle()
         // 启动桌面后自动启动音乐：开关 + 延迟秒数
         findViewById<View>(R.id.optMusicAutoLaunch).setOnClickListener {
             UiTheme.setMusicAutoLaunchEnabled(context, !UiTheme.musicAutoLaunchEnabled(context))
@@ -884,6 +901,14 @@ class SettingsDialog(context: Context) : Dialog(context) {
         findViewById<TextView>(R.id.tvOptDesktopLyric).setTextColor(p.label)
         findViewById<TextView>(R.id.checkDesktopLyric).setTextColor(p.accent)
         findViewById<TextView>(R.id.desktopLyricHint).setTextColor(p.value)
+        findViewById<TextView>(R.id.tvLyricStyleTitle).setTextColor(p.label)
+        findViewById<TextView>(R.id.tvOptLyricStyleDay).setTextColor(p.label)
+        findViewById<TextView>(R.id.tvOptLyricStyleNight).setTextColor(p.label)
+        findViewById<TextView>(R.id.tvOptLyricStyleFollow).setTextColor(p.label)
+        findViewById<TextView>(R.id.checkLyricStyleDay).setTextColor(p.accent)
+        findViewById<TextView>(R.id.checkLyricStyleNight).setTextColor(p.accent)
+        findViewById<TextView>(R.id.checkLyricStyleFollow).setTextColor(p.accent)
+        findViewById<TextView>(R.id.lyricStyleHint).setTextColor(p.value)
         findViewById<TextView>(R.id.musicFloatHint).setTextColor(p.value)
         findViewById<TextView>(R.id.tvOptMusicAutoLaunch).setTextColor(p.label)
         findViewById<TextView>(R.id.checkMusicAutoLaunch).setTextColor(p.accent)
@@ -1055,6 +1080,17 @@ class SettingsDialog(context: Context) : Dialog(context) {
     private fun renderMusicFloat() {
         findViewById<View>(R.id.checkMusicFloat).visibility =
             if (MusicHost.floatEnabled(context)) View.VISIBLE else View.GONE
+    }
+
+    /** 桌面歌词样式选中状态（白天 / 晚上 / 跟随桌面外观） */
+    private fun renderLyricStyle() {
+        val style = MusicHost.lyricStyle(context)
+        findViewById<View>(R.id.checkLyricStyleDay).visibility =
+            if (style == MusicHost.LYRIC_STYLE_DAY) View.VISIBLE else View.GONE
+        findViewById<View>(R.id.checkLyricStyleNight).visibility =
+            if (style == MusicHost.LYRIC_STYLE_NIGHT) View.VISIBLE else View.GONE
+        findViewById<View>(R.id.checkLyricStyleFollow).visibility =
+            if (style == MusicHost.LYRIC_STYLE_FOLLOW) View.VISIBLE else View.GONE
     }
 
     /** 显示桌面歌词开关状态（勾选框） */

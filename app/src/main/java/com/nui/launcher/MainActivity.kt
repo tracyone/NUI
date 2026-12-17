@@ -2838,6 +2838,9 @@ class MainActivity : AppCompatActivity() {
                 if (::navHost.isInitialized) navHost.naviCompany()
             is com.nui.launcher.voice.VoiceCommand.NaviSearch ->
                 if (::navHost.isInitialized) navHost.naviKeyword(command.dest)
+            com.nui.launcher.voice.VoiceCommand.NaviStop ->
+                if (::navHost.isInitialized) navHost.naviStop()
+                else com.nui.launcher.nav.NavHost.stopNavigation(this)
             is com.nui.launcher.voice.VoiceCommand.OpenApp -> launchAppByName(command.name)
         }
     }

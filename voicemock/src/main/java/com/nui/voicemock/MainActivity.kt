@@ -30,6 +30,8 @@ class MainActivity : Activity() {
 
     private val scenarios = listOf(
         "导航到北京南站",
+        "导航到附近加油站",
+        "导航到附近停车场",
         "导航回家",
         "导航去公司",
         "打开酷我音乐",

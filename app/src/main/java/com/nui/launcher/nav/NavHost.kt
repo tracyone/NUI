@@ -121,6 +121,12 @@ class NavHost(
         loadTarget(KEY_COMPANY)?.let { startNavigation(it) } ?: naviSpecial(DEST_COMPANY)
     }
 
+    /** 结束当前导航（语音指令「结束导航 / 关闭导航」使用）：高德官方广播 10010 */
+    fun naviStop() {
+        Log.i(TAG, "naviStop() 调用者=${caller()}")
+        stopNavigation(context)
+    }
+
     /**
      * 关键词导航（语音指令「导航到XX」使用）。
      *
@@ -479,6 +485,8 @@ class NavHost(
             "com.autonavi.amapauto.adapter.internal.AmapAutoBroadcastReceiver"
         // 10007 = 直接导航（传入终点坐标+名称，真机验证成功：进入路线规划+5s倒计时自动开始导航）
         private const val KEY_TYPE_NAVI = 10007
+        // 10010 = 结束导航（高德车机版官方控制接口，真机/测试验证成功）
+        private const val KEY_TYPE_NAVI_STOP = 10010
         // navi2SpecialDest 正确参数：dest=home（回家）/ dest=crop（去公司）
         // 真机验证成功：am start -a VIEW -d "androidauto://navi2SpecialDest?sourceApplication=NUI&dest=home" -p com.autonavi.amapauto
         private const val DEST_HOME = "home"
@@ -487,5 +495,36 @@ class NavHost(
         // 仅作为未设置时的标签占位，不再作为导航默认目的地
         private val DEFAULT_HOME = NavTarget("回家", 0.0, 0.0)
         private val DEFAULT_COMPANY = NavTarget("公司", 0.0, 0.0)
+
+        /**
+         * 给高德车机版发送结束导航广播（KEY_TYPE=10010）。
+         * 桌面 Activity 不在（导航中停在高德）时，语音兜底路径也直接调用这里。
+         */
+        fun stopNavigation(context: Context): Boolean {
+            val installed = runCatching {
+                context.packageManager.getPackageInfo(APP_AMAP, 0)
+                true
+            }.getOrDefault(false)
+            if (!installed) {
+                NuiToast.show(context, "未安装高德地图", Toast.LENGTH_LONG)
+                return false
+            }
+            val intent = Intent(ACTION_RECV).apply {
+                component = ComponentName(APP_AMAP, AMAP_AUTO_RECEIVER)
+                setPackage(APP_AMAP)
+                putExtra("KEY_TYPE", KEY_TYPE_NAVI_STOP)
+                addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
+            }
+            val ok = runCatching { context.sendBroadcast(intent) }
+                .onFailure { Log.w(TAG, "发送 10010 失败: ${it.message}") }
+                .isSuccess
+            Log.i(TAG, "结束导航(10010) 发送${if (ok) "成功" else "失败"}")
+            NuiToast.show(
+                context,
+                if (ok) "已结束导航" else "结束导航失败",
+                if (ok) Toast.LENGTH_SHORT else Toast.LENGTH_LONG,
+            )
+            return ok
+        }
     }
 }

@@ -10,6 +10,7 @@ import android.util.Log
 import android.widget.Toast
 import com.nui.launcher.NuiToast
 import com.nui.launcher.nav.AmapKeywordNav
+import com.nui.launcher.nav.NavHost
 
 /**
  * 语音指令的进程级兜底执行器。
@@ -45,6 +46,7 @@ object VoiceCommandFallback {
             VoiceCommand.NaviHome -> naviSpecial(app, "home", "回家")
             VoiceCommand.NaviCompany -> naviSpecial(app, "crop", "去公司")
             is VoiceCommand.NaviSearch -> search(app, command.dest)
+            VoiceCommand.NaviStop -> NavHost.stopNavigation(app)
             is VoiceCommand.OpenApp -> VoiceAppLauncher.launch(app, command.name)
         }
     }

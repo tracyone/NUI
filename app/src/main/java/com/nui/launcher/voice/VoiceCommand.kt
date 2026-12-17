@@ -17,6 +17,9 @@ sealed interface VoiceCommand {
     /** 导航到某地：把地名交给高德搜索（具体路线由高德自己算） */
     data class NaviSearch(val dest: String) : VoiceCommand
 
+    /** 结束导航：给高德发送 KEY_TYPE=10010 结束当前导航 */
+    data object NaviStop : VoiceCommand
+
     /** 打开应用：按应用名称匹配已安装应用 */
     data class OpenApp(val name: String) : VoiceCommand
 }
@@ -25,6 +28,7 @@ sealed interface VoiceCommand {
  * 语音文本 → 指令。
  *
  * 规则（按优先级）：
+ *  0. 含「结束导航 / 关闭导航」→ 结束高德当前导航；
  *  1. 含「导航到 / 导航去 / 导航至」，取其后文字；文字含「回家」→ 回家，含「公司」→ 去公司，
  *     其余当地名交给高德搜索；
  *  2. 含「打开 / 启动 / 运行」，取其后文字，匹配已安装应用。
@@ -33,6 +37,7 @@ sealed interface VoiceCommand {
  */
 object VoiceCommandParser {
 
+    private val STOP_NAVI_KEYS = listOf("结束导航", "关闭导航")
     private val NAV_KEYS = listOf("导航到", "导航去", "导航至", "导航回")
     private val OPEN_KEYS = listOf("打开", "启动", "运行")
 
@@ -67,6 +72,7 @@ object VoiceCommandParser {
         val text = stripHints(raw)
         if (text.isEmpty()) return null
 
+        if (STOP_NAVI_KEYS.any { text.contains(it) }) return VoiceCommand.NaviStop
         findKeyword(text, NAV_KEYS)?.let { (index, key) ->
             val dest = trimTail(text.substring(index + key.length))
             if (dest.isNotEmpty() && !isBlacklisted(dest)) return navCommand(dest)

@@ -1444,7 +1444,7 @@ class MusicHost(
      */
     private fun applyFloatColors(force: Boolean = false) {
         val view = lyricFloatView ?: return
-        val night = UiTheme.isDark(context)
+        val night = MusicHost.lyricNight(context)
         if (!force && floatNightApplied == night) return
         floatNightApplied = night
         val bgAlpha = lastLyricBgAlpha * 255 / 100
@@ -1522,10 +1522,12 @@ class MusicHost(
     private val lyricMeasurePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
 
     /**
-     * 按窗口尺寸排布歌词行：
-     *  - 空间够 → 两行同样式、左右错开：上行靠左、下行靠右；当前演唱行按句序在上下行之间
-     *    交替（偶数句左上、奇数句右下），像 CD 歌词本那样从左到右、从上到下推进；
-     *  - 空间不够 → 退回旧方案：主行大字 + 小字副行。
+     * 按窗口尺寸排布歌词行（优先保证字号，水平方向尽量不缩字）：
+     *  1. 两行同样式（高度算出的字号）放得下 → 两行错开，当前行按句序上下轮转；
+     *  2. 放不下 → 单行主歌词（仍是完整字号）+ 下方小字副行（下一句）；
+     *  3. 主行/副行仍放不下 → 只留一行主歌词（不显示副行）；
+     *  4. 最后才按宽度缩小主行字号，保证整句完整不出现省略号。
+     * 垂直方向拖动窗口会改高度，字号随之变大/变小；水平方向拖动不改字号。
      */
     private fun layoutLyricLines(w: Int, h: Int) {
         val cur = karaokeView ?: return
@@ -1538,27 +1540,31 @@ class MusicHost(
         // 单行基准字号（沿用旧观感）：窗口高度的 30%
         val oneLineSize = h * 0.30f
         // 两行按高度分到的字号
-        val heightSize = minOf(availH / 2f / 1.2f, oneLineSize)
+        val twoLineSize = minOf(availH / 2f / 1.2f, oneLineSize)
         // 左右错开：上一行靠左、下一行靠右，两侧各留 0.5 个字宽的边（同时给白天描边留余量）
         val marginFactor = 0.5f
-        // 只要上一行能放下就用两行；下一行超宽时在右端省略（"…"），不缩字号，
-        // 保证两行字号/样式严格一致
-        var size = heightSize
-        if (nextText.isNotEmpty()) {
-            lyricMeasurePaint.textSize = size
-            val tw1 = lyricMeasurePaint.measureText(curText)
-            if (tw1 > contentW && tw1 > 0f) size *= contentW / tw1
+        // 量宽用的画笔必须和 KaraokeTextView 实际绘制保持一致（字体/字距），否则会估小导致 "…"
+        val mp = lyricMeasurePaint
+        mp.typeface = cur.typeface
+        mp.textScaleX = cur.textScaleX
+        mp.letterSpacing = cur.letterSpacing
+        fun measure(text: String, size: Float): Float {
+            mp.textSize = size
+            return mp.measureText(text)
         }
-        val twoLine = nextText.isNotEmpty() && size >= dp(13)
+        // 两行模式不缩字号：两行都要完整放进各自可用宽度（contentW - 2*margin）
+        val twoLineMaxW = contentW - 2f * marginFactor * twoLineSize
+        val twoLine = nextText.isNotEmpty() &&
+            measure(curText, twoLineSize) <= twoLineMaxW &&
+            measure(nextText, twoLineSize) <= twoLineMaxW
+        // 两行模式按句序上下轮转；单行模式主句固定在首行，副行小字永远在它下面
+        applyLyricRowOrder(if (twoLine) lyricHighlight.coerceAtLeast(0) % 2 == 0 else true)
         if (twoLine) {
-            // 两行同样式：上一行靠左、下一行靠右，水平方向错开
-            cur.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, size)
-            nxt.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, size)
-            lyricMeasurePaint.textSize = size
-            val margin = marginFactor * size
-            lyricMeasurePaint.textSize = size
-            val tw1 = lyricMeasurePaint.measureText(curText)
-            val tw2 = lyricMeasurePaint.measureText(nextText)
+            cur.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, twoLineSize)
+            nxt.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, twoLineSize)
+            val margin = marginFactor * twoLineSize
+            val tw1 = measure(curText, twoLineSize)
+            val tw2 = measure(nextText, twoLineSize)
             // 上行永远靠左、下行永远靠右；当前行落在哪一行就由哪一行对齐
             if (lyricCurOnTop) {
                 cur.startAt = margin
@@ -1569,11 +1575,19 @@ class MusicHost(
             }
             nxt.visibility = View.VISIBLE
         } else {
+            // 单行：主句居中，按宽度决定是否需要缩小字号（最后手段）
+            val curW = measure(curText, oneLineSize)
+            val fitsAtFull = curW <= contentW
+            val mainSize = if (fitsAtFull) oneLineSize else oneLineSize * contentW / curW
+            val subSize = minOf(h * 0.15f, oneLineSize * 0.55f)
+            // 副行只在"主行不用缩字"且"副行小字也放得下"时显示；否则按优先级只留一行
+            val showSub = fitsAtFull && nextText.isNotEmpty() &&
+                measure(nextText, subSize) <= contentW
             cur.startAt = Float.NaN
             nxt.startAt = Float.NaN
-            cur.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, oneLineSize)
-            nxt.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, h * 0.15f)
-            nxt.visibility = if (nextText.isEmpty()) View.GONE else View.VISIBLE
+            cur.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, mainSize)
+            nxt.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, subSize)
+            nxt.visibility = if (showSub) View.VISIBLE else View.GONE
         }
     }
 
@@ -1682,12 +1696,9 @@ class MusicHost(
             // 歌词可能在上面 createLyricFloat 触发的 renderPlaying 递归里被切歌清空，
             // 这里必须再取一次，取不到就跳过本轮（下一轮 tick 会重建）
             val cur = lyrics.getOrNull(idx) ?: return
-            // 偶数句在上行、奇数句在下行：唱完一句后"下一句"在另一行接着唱
-            val orderChanged = applyLyricRowOrder(idx % 2 == 0)
             karaokeView?.text = cur.second
             lyricFloatNext?.text = lyrics.getOrNull(idx + 1)?.second ?: ""
             updateKaraokeProgress()
-            if (orderChanged) lyricLineKey = null
         } else {
             // 无歌词：主行固定提示，副行放一句原因总结（网络失败 / 没有 metadata / App 没给歌词等）
             karaokeView?.text = "暂无歌词"
@@ -1695,7 +1706,8 @@ class MusicHost(
             lyricFloatNext?.text = lyricReason
         }
         // 换行/切歌后两行文本变了，重新按实际文本决定"两行同样式"还是"单行+小字副行"
-        val lineKey = (karaokeView?.text?.toString().orEmpty()) + "\u0000" +
+        val lineKey = lyricHighlight.coerceAtLeast(0).toString() + "\u0000" +
+            (karaokeView?.text?.toString().orEmpty()) + "\u0000" +
             (lyricFloatNext?.text?.toString().orEmpty())
         if (lineKey != lyricLineKey) {
             lyricLineKey = lineKey
@@ -1998,6 +2010,11 @@ class MusicHost(
         private const val KEY_FLOAT = "music_float"
         /** 显示桌面歌词开关（默认开） */
         private const val KEY_DESKTOP_LYRIC = "desktop_lyric"
+        /** 桌面歌词样式：0=跟随桌面外观（默认），1=白天，2=晚上 */
+        private const val KEY_LYRIC_STYLE = "lyric_style"
+        const val LYRIC_STYLE_FOLLOW = 0
+        const val LYRIC_STYLE_DAY = 1
+        const val LYRIC_STYLE_NIGHT = 2
         /** 标准歌词 key：酷我改包把整首 LRC 写在这里 */
         private const val LYRIC_KEY = "android.media.metadata.LYRIC"
         /** 悬浮地图/音乐 App 浮窗广播（touka 插件协议，酷我车机版内置） */
@@ -2052,6 +2069,25 @@ class MusicHost(
         fun setDesktopLyricEnabled(context: Context, enabled: Boolean) {
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit().putBoolean(KEY_DESKTOP_LYRIC, enabled).apply()
+        }
+
+        /** 读取桌面歌词样式（默认跟随桌面外观） */
+        fun lyricStyle(context: Context): Int =
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getInt(KEY_LYRIC_STYLE, LYRIC_STYLE_FOLLOW)
+                .let { if (it == LYRIC_STYLE_DAY || it == LYRIC_STYLE_NIGHT) it else LYRIC_STYLE_FOLLOW }
+
+        /** 保存桌面歌词样式 */
+        fun setLyricStyle(context: Context, style: Int) {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putInt(KEY_LYRIC_STYLE, style).apply()
+        }
+
+        /** 桌面歌词当前是否用夜间配色：白天/晚上按样式固定，跟随则看桌面外观 */
+        fun lyricNight(context: Context): Boolean = when (lyricStyle(context)) {
+            LYRIC_STYLE_DAY -> false
+            LYRIC_STYLE_NIGHT -> true
+            else -> UiTheme.isDark(context)
         }
 
         // 常见音乐 App 包名（用于启动卡选择列表，含车机版。QQ 音乐系列覆盖手机版/车机版/TV版/平板版/爱趣听）

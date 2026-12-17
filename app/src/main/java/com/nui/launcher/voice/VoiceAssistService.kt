@@ -257,9 +257,9 @@ class VoiceAssistService : AccessibilityService() {
             Log.i(TAG, "no desktop listener, fallback execute: $cmd")
             VoiceCommandFallback.execute(this, cmd)
         }
-        // 导航类：抢在语音助手拉起百度地图之前，把它自己的界面关掉
+        // 导航类（含结束导航）：抢在语音助手自己拉起地图之前，把它自己的界面关掉
         if (cmd is VoiceCommand.NaviHome || cmd is VoiceCommand.NaviCompany ||
-            cmd is VoiceCommand.NaviSearch
+            cmd is VoiceCommand.NaviSearch || cmd is VoiceCommand.NaviStop
         ) {
             closeVoiceWindowSoon()
         }
