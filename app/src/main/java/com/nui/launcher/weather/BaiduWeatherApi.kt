@@ -57,6 +57,8 @@ object BaiduWeatherApi {
         val humidity: Int,         // %
         val windLevel: Int,        // 风力等级
         val windDirText: String,   // "东北风"
+        val precipitation: Float,  // 当前降水量（mm），-1 = 无数据
+        val precipitationType: String, // 当前降水类型，如 "无雨雪" / "小雨"
         val pm25: Int,             // -1 = 无数据
         val pm25Level: String,     // "优"
         val updateTime: String,    // "2026-12-10 13:50"
@@ -151,7 +153,10 @@ object BaiduWeatherApi {
         val condition = cur.optString("weather").ifBlank {
             daily.firstOrNull()?.text ?: ""
         }
-        val tips = r.optJSONObject("mind_tts")?.optString("driver_tips").orEmpty()
+        val tips = r.optJSONObject("mind_tts")?.optString("driver_tips")
+            .orEmpty()
+            .trim()
+            .let { if (it == "null") "" else it }
 
         return Weather(
             city = r.optString("city"),
@@ -161,6 +166,8 @@ object BaiduWeatherApi {
             humidity = numOr(cur.optString("humidity"), 0f).toInt(),
             windLevel = numOr(cur.optString("wind_power_num"), 0f).toInt(),
             windDirText = cur.optString("wind_direction"),
+            precipitation = numOr(cur.optString("precipitation"), -1f),
+            precipitationType = cur.optString("precipitation_type").trim(),
             pm25 = numOr(r.optString("pm25"), -1f).toInt(),
             pm25Level = r.optString("pm25_level"),
             updateTime = cur.optString("update_time"),

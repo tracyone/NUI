@@ -171,8 +171,13 @@ class WeatherVoice(context: Context) {
         val greeting = greetingFor(hour)
         val sb = StringBuilder()
         sb.append("$greeting，${dateText(c)}")
-        sb.append("${info.city}当前${info.description}，气温${info.temperature.toInt()}度，体感${info.apparentTemperature.toInt()}度，")
-        sb.append("${windDirectionText(info.windDirection)}风${windLevel(info.windSpeed)}级，相对湿度百分之${info.humidity}。")
+        sb.append("${info.city}当前${info.description}，气温${info.temperature.toInt()}度")
+        if (info.hasApparentTemperature) {
+            sb.append("，体感${info.apparentTemperature.toInt()}度")
+        }
+        val precip = precipitationText(info)
+        if (precip.isNotEmpty()) sb.append("，$precip")
+        sb.append("，${windDirectionText(info.windDirection)}风${windLevel(info.windSpeed)}级，相对湿度百分之${info.humidity}。")
         sb.append("今天最高${info.maxTemp.toInt()}度，最低${info.minTemp.toInt()}度。")
         sb.append(advice(info))
         if (info.alerts.isNotEmpty()) {
@@ -191,7 +196,33 @@ class WeatherVoice(context: Context) {
         else -> "主人夜深了"
     }
 
-    private fun advice(info: WeatherFetcher.WeatherInfo): String = when {
+    /** 当前降水实况文案：无雨雪 / 小雨，降水量X毫米；数据缺失返回空串 */
+    private fun precipitationText(info: WeatherFetcher.WeatherInfo): String {
+        val type = info.precipitationType.trim()
+        val p = info.precipitation
+        if (p < 0f && type.isEmpty()) return ""
+        if (p >= 0f && p <= 0f) return type.ifEmpty { "无降水" }
+        val base = when {
+            type.isNotEmpty() -> type
+            p > 0f -> "有降水"
+            else -> ""
+        }
+        if (p <= 0f) return base
+        val amount = if (p == p.toInt().toFloat()) p.toInt().toString()
+        else String.format(java.util.Locale.US, "%.2f", p).trimEnd('0').trimEnd('.')
+        return if (base.isEmpty()) "降水量${amount}毫米" else "$base，降水量${amount}毫米"
+    }
+
+    /** 行车建议：优先用百度 mind_tts.driver_tips；为空才用本地规则拼接 */
+    private fun advice(info: WeatherFetcher.WeatherInfo): String {
+        val tips = info.driverTips.trim()
+        if (tips.isNotEmpty() && tips != "null") {
+            return if (tips.last() in "。！？.!?") tips else "$tips。"
+        }
+        return localAdvice(info)
+    }
+
+    private fun localAdvice(info: WeatherFetcher.WeatherInfo): String = when {
         info.weatherCode >= 95 -> "雷雨天气，出门注意安全。"
         info.weatherCode in intArrayOf(61, 63, 65, 80, 81, 82) -> "有雨，出门记得带伞。"
         info.weatherCode in intArrayOf(71, 73, 75, 77, 85, 86) -> "下雪了，注意保暖防滑。"

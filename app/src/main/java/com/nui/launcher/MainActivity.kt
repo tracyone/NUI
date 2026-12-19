@@ -294,14 +294,16 @@ class MainActivity : AppCompatActivity() {
         /** 空调状态/温度回读（见《车机空调_接口逆向分析.md》§3） */
         /** 标准属性 ID_ZONED_AC_ON，boolean，area 117 */
         private const val PROP_AC_ON = 354419973
+        /** vendor 设置 A/C 压缩机开关 VENDOR_CANTX_HVAC_AC，int，area 0；0=关，1=开 */
+        private const val PROP_AC_SET = 557852690
         /** vendor 回读 VENDOR_CANRX_HVAC_TEMPERATURE_C，area 1（主驾）；编码同 TX：(℃-14)*2，1=LO 254=HI */
         private const val PROP_AC_TEMP_RX = 624959489
         /** vendor 设置值 VENDOR_CANTX_HVAC_TEMPERATURE_C，area 1，仅回读作兜底 */
         private const val PROP_AC_TEMP_SET = 624961539
         private const val AC_TEMP_AREA = 1
-        /** 鼓风机风速回读 ID_ZONED_FAN_SPEED_SETPOINT，int，area 117；面板显示值 = 回读值 - 1（0=关） */
+        /** 鼓风机风速回读 ID_ZONED_FAN_SPEED_SETPOINT，int，area 117；回读 2~9 = 1~8 档，<=1 为空调关闭 */
         private const val PROP_FAN_SPEED_RX = 356517120
-        /** 鼓风机风速写入 VENDOR_CANTX_HVAC_MAIN_BLOWER，int，area 0；值 = 显示值 + 1（1~8） */
+        /** 鼓风机风速写入 VENDOR_CANTX_HVAC_MAIN_BLOWER，int，area 0；0=关闭空调，2~9=1~8 档（原车语音关闭空调也写 0） */
         private const val PROP_FAN_SPEED_SET = 557852680
         /** 内外循环底圆颜色：内循环蓝底、外循环全透明、读不到车机灰底（图标统一白色） */
         /** 内循环：车身填蓝（成品图 ic_recirc_car_inner 已内置 #0A84FF） */
@@ -610,9 +612,9 @@ class MainActivity : AppCompatActivity() {
             val fanRaw = CarProps.getInt(app, RECIRC_SERVICE, PROP_FAN_SPEED_RX, RECIRC_AREA)
             val fan = fanRaw?.let { raw ->
                 when {
-                    raw <= 1 -> 0      // 回读 1（或 0）= 风机没开
-                    raw > 8 -> 0       // 面板有效回读 1~8，超过 8 视为无有效数据
-                    else -> raw - 1    // 原车面板口径：显示值 = 回读 - 1（0~7）
+                    raw <= 1 -> 0      // 回读 1（或 0）= 空调关闭
+                    raw > 9 -> 0       // 有效回读 2~9，超过 9 视为无有效数据
+                    else -> raw - 1    // 原车面板口径：1~8 档 = 回读 - 1
                 }
             }
             runOnUiThread {
@@ -1432,25 +1434,38 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * 刷新负一屏大时钟里的天气行：`🌧 珠海 15° 大雨 14°~18°`。
+     * 刷新负一屏大时钟里的天气行：图标 + `珠海 15° 大雨 14°~18°`。
+     * 图标使用透明底矢量 drawable（车机缺彩色 emoji 字体，emoji 会显示成方块）。
      * 无天气数据时整行 GONE（不占位、不影响时钟布局）。
      */
     private fun updateMinusWeather(info: WeatherFetcher.WeatherInfo?) {
         val tv = minusRoot?.findViewById<TextView>(R.id.minusBigWeather) ?: return
+        val row = minusRoot?.findViewById<View>(R.id.minusBigWeatherRow) ?: tv
         if (info == null) {
-            tv.visibility = View.GONE
+            row.visibility = View.GONE
             return
         }
         val lo = info.minTemp.toInt()
         val hi = info.maxTemp.toInt()
         val parts = mutableListOf<String>()
-        if (info.icon.isNotBlank()) parts.add(info.icon)
         if (info.city.isNotBlank()) parts.add(info.city)
         parts.add("${info.temperature.toInt()}°")
         if (info.description.isNotBlank()) parts.add(info.description)
         if (hi > lo) parts.add("$lo°~$hi°")
         tv.text = parts.joinToString("  ")
-        tv.visibility = View.VISIBLE
+        minusRoot?.findViewById<ImageView>(R.id.minusWeatherIcon)?.setImageResource(
+            when (info.weatherCode) {
+                0 -> R.drawable.ic_weather_sunny
+                1, 2 -> R.drawable.ic_weather_partly
+                3 -> R.drawable.ic_weather_cloudy
+                45, 48 -> R.drawable.ic_weather_fog
+                51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82 -> R.drawable.ic_weather_rain
+                71, 73, 75, 77, 85, 86 -> R.drawable.ic_weather_snow
+                95, 96, 99 -> R.drawable.ic_weather_thunder
+                else -> R.drawable.ic_weather_default
+            }
+        )
+        row.visibility = View.VISIBLE
     }
 
     /** 刷新大时钟农历/节日/节气行（按天变化，跨天时才重算） */
@@ -1609,7 +1624,7 @@ class MainActivity : AppCompatActivity() {
                 pf.fanBase = raw?.let { r ->
                     when {
                         r <= 1 -> 0
-                        r > 8 -> 0
+                        r > 9 -> 0
                         else -> r - 1
                     }
                 }
@@ -1648,7 +1663,7 @@ class MainActivity : AppCompatActivity() {
                 val fresh = if (android.os.SystemClock.elapsedRealtime() - lastFanWriteAt > 1500L) {
                     freshClimateBase(ClimateSwipeSide.FAN) as? Int
                 } else null
-                val base = (fresh ?: fanLevel ?: 0).coerceIn(0, 7)
+                val base = (fresh ?: fanLevel ?: 0).coerceIn(0, 8)
                 climateFanBase = base
                 climateFanTarget = base
                 // 桌面页（ViewPager 索引 1）左侧调整风速前先临时隐藏高德悬浮地图，避免盖住浮层
@@ -1662,12 +1677,12 @@ class MainActivity : AppCompatActivity() {
                     left = true,
                     title = "风速",
                     minValue = 0f,
-                    maxValue = 7f,
+                    maxValue = 8f,
                     suffix = "",
-                    majorTicks = 7,
+                    majorTicks = 8,
                     minorPerMajor = 2,
                     value = climateFanTarget.toString(),
-                    progress = climateFanTarget / 7f,
+                    progress = climateFanTarget / 8f,
                 )
             }
             ClimateSwipeSide.TEMP -> {
@@ -1705,7 +1720,7 @@ class MainActivity : AppCompatActivity() {
             ClimateSwipeSide.FAN -> {
                 // 全量程约半个屏幕高度，上滑增大、下滑减小
                 val step = h * 0.055f
-                val target = (climateFanBase + (-dy / step).roundToInt()).coerceIn(0, 7)
+                val target = (climateFanBase + (-dy / step).roundToInt()).coerceIn(0, 8)
                 if (target != climateFanTarget) {
                     climateFanTarget = target
                     binding.root.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
@@ -1727,7 +1742,7 @@ class MainActivity : AppCompatActivity() {
             ClimateSwipeSide.TEMP -> formatClimateTemp(climateTempTarget)
         }
         val progress = when (side) {
-            ClimateSwipeSide.FAN -> climateFanTarget / 7f
+            ClimateSwipeSide.FAN -> climateFanTarget / 8f
             ClimateSwipeSide.TEMP -> (climateTempTarget - 17f) / 10f
         }
         binding.climateOverlay.update(text, progress)
@@ -1752,7 +1767,7 @@ class MainActivity : AppCompatActivity() {
         if (!commit || side == null) return
         when (side) {
             ClimateSwipeSide.FAN -> {
-                if (climateFanTarget != climateFanBase) setFanTarget(climateFanTarget)
+                if (climateFanTarget != climateFanBase) setFanTarget(climateFanTarget, fromOff = climateFanBase == 0)
             }
             ClimateSwipeSide.TEMP -> {
                 if (abs(climateTempTarget - climateTempBase) > 0.01f) setTempTarget(climateTempTarget)
@@ -1765,8 +1780,8 @@ class MainActivity : AppCompatActivity() {
         else String.format(java.util.Locale.US, "%.1f°", c)
 
     /** 风速乐观更新 + 后台写车机（写请求排队，连续操作以最后一次为准） */
-    private fun setFanTarget(level: Int) {
-        val target = level.coerceIn(0, 7)
+    private fun setFanTarget(level: Int, fromOff: Boolean = false) {
+        val target = level.coerceIn(0, 8)
         fanLevel = target
         applyFanUi()
         lastFanWriteAt = android.os.SystemClock.elapsedRealtime()
@@ -1778,6 +1793,9 @@ class MainActivity : AppCompatActivity() {
         val app = applicationContext
         thread {
             var lastSuccess: Int? = null
+            // 原车写鼓风机时可能联动打开 A/C；A/C 原本没开（含空调关闭）时，写完成后再关掉 A/C
+            val acBefore = CarProps.getBool(app, RECIRC_SERVICE, PROP_AC_ON, RECIRC_AREA)
+            val forceAcOff = fromOff || acBefore == false
             while (true) {
                 var exit = false
                 val writeValue: Int
@@ -1797,18 +1815,38 @@ class MainActivity : AppCompatActivity() {
                     runOnUiThread {
                         // 队列已清空且当前显示值仍是本次成功值：说明这是最终设置结果
                         if (fanLevel == done) {
-                            NuiTts(applicationContext).speak("风速设置到${done}档")
+                            val msg = when {
+                                done == 0 -> "空调已关闭"
+                                fromOff -> "已开启送风，风速${done}档"
+                                else -> "风速设置到${done}档"
+                            }
+                            NuiTts(applicationContext).speak(msg)
                         }
                     }
                     return@thread
                 }
-                // 写 area 0，值为面板原始值 1~8（显示值 = 原始值 - 1）
-                val ok = CarProps.setInt(app, RECIRC_SERVICE, PROP_FAN_SPEED_SET, 0, (writeValue + 1).coerceIn(1, 8))
+                // 写 area 0：0=彻底关闭空调；1~8 档写面板原始值 2~9
+                var ok = true
+                var err: String? = null
+                val raw = if (writeValue == 0) 0 else (writeValue + 1).coerceIn(2, 9)
+                ok = CarProps.setInt(app, RECIRC_SERVICE, PROP_FAN_SPEED_SET, 0, raw)
+                if (!ok) err = "风速设置失败：" + (CarProps.lastError ?: "未知原因")
+                // 写鼓风机生效后车机会自动打开 A/C；若原本 A/C 没开，等生效后再写 0 关掉，只保留送风
+                if (ok && forceAcOff && writeValue > 0) {
+                    try {
+                        Thread.sleep(200L)
+                    } catch (_: InterruptedException) {
+                    }
+                    ok = CarProps.setInt(app, RECIRC_SERVICE, PROP_AC_SET, 0, 0)
+                    if (!ok) err = "风速已调整，但关闭 A/C 失败：" + (CarProps.lastError ?: "未知原因")
+                    else runOnUiThread { refreshAcAsync() }
+                }
                 if (!ok) {
                     lastSuccess = null
+                    val msg = err ?: "风速设置失败：未知原因"
                     runOnUiThread {
                         lastFanWriteAt = 0L
-                        Toast.makeText(this, "风速设置失败：" + (CarProps.lastError ?: "未知原因"), Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                         refreshRecircAsync()
                     }
                 } else {

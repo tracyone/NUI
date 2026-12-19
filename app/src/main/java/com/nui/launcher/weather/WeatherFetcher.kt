@@ -51,7 +51,8 @@ class WeatherFetcher(private val context: Context) {
 
     data class WeatherInfo(
         val temperature: Float,        // 温度（摄氏度）
-        val apparentTemperature: Float, // 体感温度
+        val apparentTemperature: Float, // 体感温度（仅 hasApparentTemperature=true 时有效）
+        val hasApparentTemperature: Boolean = false, // 数据源是否真正提供体感温度
         val humidity: Int,             // 相对湿度 %
         val windSpeed: Float,          // 风速 m/s
         val windDirection: Int,        // 风向（度）
@@ -65,6 +66,8 @@ class WeatherFetcher(private val context: Context) {
         val hourly: List<HourlyPoint>, // 未来 12 小时（百度源无此项，为 emptyList）
         val daily: List<DailyPoint>,   // 未来 5 天
         val alerts: List<SevereAlert>, // 重大天气预警
+        val precipitation: Float = -1f, // 当前降水量（mm），-1 = 无数据
+        val precipitationType: String = "", // 当前降水类型，如 "无雨雪"
         val pm25: Int = -1,            // PM2.5 数值，-1 = 无数据
         val pm25Level: String = "",    // 空气质量等级文本（优/良/…）
         val driverTips: String = "",   // 行车提示（百度 mind_tts.driver_tips）
@@ -182,7 +185,8 @@ class WeatherFetcher(private val context: Context) {
 
         val info = WeatherInfo(
             temperature = w.tempC,
-            apparentTemperature = w.tempC,          // 百度不给体感温度，用实况温度代替
+            apparentTemperature = w.tempC,          // 百度不给体感温度，仅占位，播报时按 hasApparentTemperature 跳过
+            hasApparentTemperature = false,
             humidity = w.humidity,
             windSpeed = windMs,
             windDirection = windDirDeg(w.windDirText),
@@ -205,6 +209,8 @@ class WeatherFetcher(private val context: Context) {
                 )
             },
             alerts = detectAlerts(code, maxT, minT, windMs, 0f),
+            precipitation = w.precipitation,
+            precipitationType = w.precipitationType,
             pm25 = w.pm25,
             pm25Level = w.pm25Level,
             driverTips = w.driverTips,
@@ -283,7 +289,10 @@ class WeatherFetcher(private val context: Context) {
         val current = json.getJSONObject("current")
         val temp = current.getDouble("temperature_2m").toFloat()
         val code = current.getInt("weather_code")
-        val apparent = current.optDouble("apparent_temperature", temp.toDouble()).toFloat()
+        val hasApparent = current.has("apparent_temperature") && !current.isNull("apparent_temperature")
+        val apparent = if (hasApparent) current.getDouble("apparent_temperature").toFloat() else temp
+        val hasPrecip = current.has("precipitation") && !current.isNull("precipitation")
+        val precipitation = if (hasPrecip) current.getDouble("precipitation").toFloat() else -1f
         val humidity = current.optInt("relative_humidity_2m", 0)
         val wind = current.optDouble("wind_speed_10m", 0.0).toFloat()
         val windDir = current.optInt("wind_direction_10m", 0)
@@ -299,6 +308,7 @@ class WeatherFetcher(private val context: Context) {
         return WeatherInfo(
             temperature = temp,
             apparentTemperature = apparent,
+            hasApparentTemperature = hasApparent,
             humidity = humidity,
             windSpeed = wind,
             windDirection = windDir,
@@ -312,7 +322,19 @@ class WeatherFetcher(private val context: Context) {
             hourly = hourly,
             daily = daily,
             alerts = detectAlerts(code, maxT, minT, wind, precipSum),
+            precipitation = precipitation,
+            precipitationType = precipitationTypeFor(code, precipitation),
         )
+    }
+
+    /** Open-Meteo 无降水类型字段，按天气码粗略归类（百度源直接使用接口的 precipitation_type） */
+    private fun precipitationTypeFor(code: Int, precipitation: Float): String = when {
+        precipitation < 0f -> ""
+        precipitation == 0f -> "无雨雪"
+        code in intArrayOf(71, 73, 75, 77, 85, 86) -> "雪"
+        code in 95..99 -> "雷雨"
+        code in 51..67 || code in 80..82 -> "雨"
+        else -> ""
     }
 
     private fun parseHourly(h: JSONObject?): List<HourlyPoint> {

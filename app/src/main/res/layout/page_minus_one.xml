@@ -87,21 +87,42 @@
             android:shadowDy="2"
             tools:text="农历九月廿九 · 立冬" />
 
-        <!-- 天气（图标 emoji + 城市 + 当前温度 + 描述 + 今日最低~最高），数据来自 WeatherFetcher；
+        <!-- 天气（透明底矢量图标 + 城市 + 当前温度 + 描述 + 今日最低~最高），数据来自 WeatherFetcher；
              未获取到天气时 GONE，不占位 -->
-        <TextView
-            android:id="@+id/minusBigWeather"
+        <LinearLayout
+            android:id="@+id/minusBigWeatherRow"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            android:textColor="#CCFFFFFF"
-            android:textSize="26sp"
-            android:shadowColor="#4D000000"
-            android:shadowRadius="12"
-            android:shadowDy="2"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
             android:visibility="gone"
-            tools:text="🌧 珠海 15° 大雨 14°~18°"
-            tools:visibility="visible" />
+            tools:visibility="visible">
+
+            <ImageView
+                android:id="@+id/minusWeatherIcon"
+                android:layout_width="28dp"
+                android:layout_height="28dp"
+                android:layout_marginEnd="8dp"
+                android:alpha="0.92"
+                android:background="@android:color/transparent"
+                android:contentDescription="@null"
+                android:importantForAccessibility="no"
+                android:scaleType="fitCenter"
+                tools:ignore="ImageContrastCheck"
+                tools:src="@drawable/ic_weather_cloudy" />
+
+            <TextView
+                android:id="@+id/minusBigWeather"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:textColor="#CCFFFFFF"
+                android:textSize="26sp"
+                android:shadowColor="#4D000000"
+                android:shadowRadius="12"
+                android:shadowDy="2"
+                tools:text="珠海 15° 大雨 14°~18°" />
+        </LinearLayout>
     </LinearLayout>
 
     <!-- 底部扁平横条：背景色/字体色由代码按外观设置（与 dock 一致） -->

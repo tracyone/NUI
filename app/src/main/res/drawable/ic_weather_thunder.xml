@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- 云 -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M18,9.4C17.3,6.5 14.7,4.3 11.6,4.3C9,4.3 6.8,5.9 5.8,8.3C3.5,8.6 1.8,10.6 1.8,13C1.8,15.6 3.9,17.7 6.5,17.7H17.7C19.7,17.7 21.3,16.1 21.3,14.1C21.3,12.2 19.9,10.6 18,9.4Z" />
+    <!-- 闪电 -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12.6,16.5l-2.7,3.7h2.2l-0.8,2.8l4.1,-4.5h-2.4l1.2,-2z" />
+</vector>
