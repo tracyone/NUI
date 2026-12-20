@@ -133,6 +133,22 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** 高德续航不足提示：高德导航在前台盖住 NUI，由这里用悬浮窗提示 */
+    private val amapRangeReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context?, intent: android.content.Intent?) {
+            val ctx = context ?: this@MainActivity
+            runCatching {
+                com.nui.launcher.nav.AmapRangeAlert.onReceive(ctx, intent) {
+                    if (::navHost.isInitialized) {
+                        navHost.naviKeyword("加油站")
+                    } else {
+                        com.nui.launcher.NuiToast.show(ctx, "导航尚未就绪，请稍后重试", android.widget.Toast.LENGTH_SHORT)
+                    }
+                }
+            }.onFailure { android.util.Log.w("AmapRangeAlert", "onReceive fail", it) }
+        }
+    }
+
     private val amapDayNightReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: android.content.Context?, intent: android.content.Intent?) {
             val keyType = intent?.getIntExtra("KEY_TYPE", -1) ?: return
@@ -2127,6 +2143,13 @@ class MainActivity : AppCompatActivity() {
         } else {
             registerReceiver(amapTunnelReceiver, tunnelFilter)
         }
+        // 高德续航不足提示（定向广播）
+        val rangeFilter = com.nui.launcher.nav.AmapRangeAlert.filter()
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(amapRangeReceiver, rangeFilter, Context.RECEIVER_EXPORTED)
+        } else {
+            registerReceiver(amapRangeReceiver, rangeFilter)
+        }
         // 监听应用安装/卸载：从系统设置卸载、商店装新 App 后，应用列表要跟着刷新
         val packageFilter = android.content.IntentFilter().apply {
             addAction(Intent.ACTION_PACKAGE_ADDED)
@@ -2139,6 +2162,21 @@ class MainActivity : AppCompatActivity() {
         } else {
             registerReceiver(packageChangeReceiver, packageFilter)
         }
+
+        // 手机插入检测：CarPlay 自动 USB 断电重连（每个 NUI 进程最多执行一次）
+        com.nui.launcher.car.UsbPhoneAutoPower.start(applicationContext)
+
+        // 车控后台：锁车自动关窗 + 档位/车门语音监听（车机服务未就绪时重试）
+        Thread {
+            var autoCloseOk = false
+            var voiceOk = false
+            repeat(10) {
+                if (!autoCloseOk) autoCloseOk = CarProps.startAutoCloseWatcher(applicationContext)
+                if (!voiceOk) voiceOk = com.nui.launcher.car.CarStateVoice.start(applicationContext)
+                if (autoCloseOk && voiceOk) return@Thread
+                try { Thread.sleep(3000) } catch (_: InterruptedException) { return@Thread }
+            }
+        }.start()
 
         // 红绿灯监控已并入 NavInfoHost（巡航 ICON=0 数据驱动，比 10019 STATE=24 更可靠），
         // 旧 TrafficLightMonitor 停用以避免重复语音提醒
@@ -2782,6 +2820,8 @@ class MainActivity : AppCompatActivity() {
         VoiceAssistBus.removeCommandListener(voiceCommandListener)
         unregisterReceiver(amapDayNightReceiver)
         runCatching { unregisterReceiver(amapTunnelReceiver) }
+        runCatching { unregisterReceiver(amapRangeReceiver) }
+        com.nui.launcher.nav.AmapRangeAlert.dismiss()
         runCatching { unregisterReceiver(packageChangeReceiver) }
         // if (::trafficLightMonitor.isInitialized) trafficLightMonitor.stop()
         navInfoHost?.stop()

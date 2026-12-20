@@ -28,6 +28,8 @@ import android.widget.Toast
 import androidx.core.content.ContextCompat
 import com.nui.launcher.R
 import com.nui.launcher.UiTheme
+import com.nui.launcher.car.CarProps
+import com.nui.launcher.car.UsbPhoneAutoPower
 import com.nui.launcher.music.MusicHost
 import com.nui.launcher.voice.NuiTts
 
@@ -91,6 +93,11 @@ class SettingsDialog(context: Context) : Dialog(context) {
     private lateinit var checkVoiceFemale: TextView
     private lateinit var tvOptVoiceMale: TextView
     private lateinit var checkVoiceMale: TextView
+    private lateinit var tvAboutPin: TextView
+    private lateinit var tvAboutSn: TextView
+    private lateinit var tvAutoCloseWindowsStatus: TextView
+    private lateinit var tvCarplayAutoUsbStatus: TextView
+    private var systemIdsLoading = false
 
     /** 系统 TTS 男声可用性：null=引擎未就绪（未知），false=不支持（置灰），true=支持 */
     private var voiceMaleSupported: Boolean? = null
@@ -187,7 +194,37 @@ class SettingsDialog(context: Context) : Dialog(context) {
         edMapReturn = findViewById(R.id.edMapReturn)
         edMusicLaunch = findViewById(R.id.edMusicLaunch)
         tvMapAppValue = findViewById(R.id.tvMapAppValue)
+        tvCarplayAutoUsbStatus = findViewById(R.id.tvCarplayAutoUsbStatus)
+        updateCarplayAutoUsbStatus()
+        findViewById<View>(R.id.optCarplayAutoUsb).setOnClickListener {
+            val appCtx = context.applicationContext
+            val next = !UsbPhoneAutoPower.isEnabled(appCtx)
+            UsbPhoneAutoPower.setEnabled(appCtx, next)
+            updateCarplayAutoUsbStatus()
+            android.widget.Toast.makeText(
+                context,
+                context.getString(if (next) R.string.carplay_auto_usb_power_on else R.string.carplay_auto_usb_power_off),
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+        }
         findViewById<View>(R.id.optRestart).setOnClickListener { restartDesktop() }
+        tvAboutPin = findViewById(R.id.tvAboutPin)
+        tvAboutSn = findViewById(R.id.tvAboutSn)
+        findViewById<View>(R.id.optAboutPin).setOnClickListener { refreshSystemIds() }
+        findViewById<View>(R.id.optAboutSn).setOnClickListener { refreshSystemIds() }
+        tvAutoCloseWindowsStatus = findViewById(R.id.tvAutoCloseWindowsStatus)
+        updateAutoCloseWindowsStatus()
+        findViewById<View>(R.id.optAutoCloseWindows).setOnClickListener {
+            val appCtx = context.applicationContext
+            val next = !CarProps.isAutoCloseWindowsEnabled(appCtx)
+            CarProps.setAutoCloseWindowsEnabled(appCtx, next)
+            updateAutoCloseWindowsStatus()
+            android.widget.Toast.makeText(
+                context,
+                context.getString(if (next) R.string.auto_close_windows_on else R.string.auto_close_windows_off),
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+        }
         // 左侧菜单可滚动时底部渐隐提示（DPI 大时"应用/关于"在屏外，提示用户下滑）
         findViewById<android.widget.ScrollView>(R.id.leftMenuScroll).setOnScrollChangeListener { _, _, _, _, _ ->
             updateLeftMenuFade()
@@ -755,6 +792,26 @@ class SettingsDialog(context: Context) : Dialog(context) {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
         }.getOrNull() ?: ""
         findViewById<TextView>(R.id.tvAboutVersion).text = ver
+        refreshSystemIds()
+    }
+
+    /** 关于页：后台读取二级 PIN 码 / 系统 SN，结果回主线程展示（点击行可重试） */
+    private fun refreshSystemIds() {
+        if (systemIdsLoading) return
+        systemIdsLoading = true
+        tvAboutPin.text = "读取中…"
+        tvAboutSn.text = "读取中…"
+        val appCtx = context.applicationContext
+        Thread {
+            val pin = CarProps.getSystemPinCode(appCtx)
+            val sn = CarProps.getSystemSerialNumber(appCtx)
+            UI_HANDLER.post {
+                systemIdsLoading = false
+                if (!isShowing) return@post
+                tvAboutPin.text = pin
+                tvAboutSn.text = sn
+            }
+        }.start()
     }
 
     /** 左侧菜单顶部/底部渐隐+箭头：
@@ -797,6 +854,13 @@ class SettingsDialog(context: Context) : Dialog(context) {
         }
     }
 
+    private fun updateAutoCloseWindowsStatus() {
+        val on = CarProps.isAutoCloseWindowsEnabled(context.applicationContext)
+        tvAutoCloseWindowsStatus.text = context.getString(
+            if (on) R.string.auto_close_windows_on else R.string.auto_close_windows_off
+        )
+    }
+
     /** 重启 NUI 桌面：清任务栈重新拉起进程 */
     private fun restartDesktop() {
         dismiss()
@@ -806,11 +870,19 @@ class SettingsDialog(context: Context) : Dialog(context) {
         android.os.Process.killProcess(android.os.Process.myPid())
     }
 
-    /** 读取地图配置：绑定应用名称 + 两个延迟输入框 */
+    /** 读取地图配置：绑定应用名称 + 两个延迟输入框 + CarPlay 自动开关电 */
     private fun renderMap() {
         tvMapAppValue.text = mapLabelProvider?.invoke().orEmpty()
         edMapLaunch.setText(UiTheme.mapLaunchDelaySec(context).toString())
         edMapReturn.setText(UiTheme.mapReturnDelaySec(context).toString())
+        updateCarplayAutoUsbStatus()
+    }
+
+    private fun updateCarplayAutoUsbStatus() {
+        val on = UsbPhoneAutoPower.isEnabled(context.applicationContext)
+        tvCarplayAutoUsbStatus.text = context.getString(
+            if (on) R.string.carplay_auto_usb_power_on else R.string.carplay_auto_usb_power_off
+        )
     }
 
     /** 更换绑定地图后刷新面板显示 */
@@ -941,6 +1013,9 @@ class SettingsDialog(context: Context) : Dialog(context) {
         tvMapAppValue.setTextColor(p.value)
         findViewById<TextView>(R.id.tvMapAppHint).setTextColor(p.value)
         findViewById<TextView>(R.id.tvMapHint).setTextColor(p.value)
+        findViewById<TextView>(R.id.tvCarplayAutoUsbLabel).setTextColor(p.label)
+        tvCarplayAutoUsbStatus.setTextColor(p.value)
+        findViewById<TextView>(R.id.tvCarplayAutoUsbHint).setTextColor(p.value)
         edMapLaunch.setTextColor(p.label)
         edMapReturn.setTextColor(p.label)
         // 输入框背景跟随深浅色（浅色=浅灰底深字，深色=深灰底白字，否则深色下看不清）
@@ -956,8 +1031,14 @@ class SettingsDialog(context: Context) : Dialog(context) {
         findViewById<View>(R.id.dividerAbout).setBackgroundColor(p.divider)
         findViewById<TextView>(R.id.tvAboutAuthorLabel).setTextColor(p.label)
         findViewById<TextView>(R.id.tvAboutVersionLabel).setTextColor(p.label)
+        findViewById<TextView>(R.id.tvAboutPinLabel).setTextColor(p.label)
+        findViewById<TextView>(R.id.tvAboutSnLabel).setTextColor(p.label)
         findViewById<TextView>(R.id.tvAboutAuthor).setTextColor(p.value)
         findViewById<TextView>(R.id.tvAboutVersion).setTextColor(p.value)
+        findViewById<TextView>(R.id.tvAboutPin).setTextColor(p.value)
+        findViewById<TextView>(R.id.tvAboutSn).setTextColor(p.value)
+        findViewById<TextView>(R.id.tvAutoCloseWindowsLabel).setTextColor(p.label)
+        tvAutoCloseWindowsStatus.setTextColor(p.value)
         findViewById<TextView>(R.id.tvOptRestart).setTextColor(p.label)
         updateLeftMenuFade()
         updateRightPanelFade()

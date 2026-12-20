@@ -15,7 +15,7 @@
 
     <string name="desktop_settings">桌面设置</string>
     <string name="music">音乐</string>
-    <string name="steering_wheel">方向盘</string>
+    <string name="steering_wheel">汽车控制</string>
     <string name="appearance">外观</string>
     <string name="sound">声音</string>
     <string name="map">地图</string>
@@ -25,9 +25,18 @@
     <string name="map_return_delay_title">返回桌面延迟（秒）</string>
     <string name="map_launch_delay_hint">桌面启动后第 N 秒自动启动高德，0 = 立即</string>
     <string name="map_return_delay_hint">启动高德后等 N 秒再返回桌面</string>
+    <string name="carplay_auto_usb_power">carplay自动开关电</string>
+    <string name="carplay_auto_usb_power_on">已开启</string>
+    <string name="carplay_auto_usb_power_off">已关闭</string>
+    <string name="carplay_auto_usb_power_hint">检测到手机插入后自动给 USB 断电再上电一次，每个 NUI 进程只执行一次</string>
     <string name="about">关于</string>
     <string name="about_author">作者</string>
     <string name="about_version">版本</string>
+    <string name="about_pin">二级 PIN 码</string>
+    <string name="about_sn">系统 SN</string>
+    <string name="auto_close_windows">锁车自动关窗</string>
+    <string name="auto_close_windows_on">已开启</string>
+    <string name="auto_close_windows_off">已关闭</string>
     <string name="restart_desktop">重启桌面</string>
     <string name="restart_desktop_hint">重启 NUI</string>
     <string name="theme_system">跟随系统</string>

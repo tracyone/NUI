@@ -10,6 +10,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import java.lang.reflect.Method
+import java.lang.reflect.Proxy
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -39,6 +40,7 @@ object CarProps {
     private var ready = false
     private var attemptAt = 0L
     private val managers = HashMap<String, Any?>()
+    private var systemManager: Any? = null
     private val setIntMethods = HashMap<Class<*>, Method?>()
     private val getIntMethods = HashMap<Class<*>, Method?>()
     private val getBoolMethods = HashMap<Class<*>, Method?>()
@@ -159,6 +161,7 @@ object CarProps {
                 synchronized(this@CarProps) {
                     ready = false
                     managers.clear()
+                    systemManager = null
                     attemptAt = 0L
                 }
                 Log.w(TAG, "CarService 断开，等待重连")
@@ -217,6 +220,9 @@ object CarProps {
             return
         }
 
+        // 保留原始 CarPropertyManager：CarSystemManager 等厂商扩展管理器的构造器只接收它
+        managers[PROPERTY_MANAGER_KEY] = propMgr
+
         // 仪表：CarClusterManager 是 CarPropertyManager 的薄封装，构造不出来就直接用 property manager，
         // setIntProperty 走的是同一条 CarService 通道
         runCatching { newCluster(propMgr) }
@@ -272,6 +278,305 @@ object CarProps {
     private const val CLUSTER = "_cluster"
     private const val CABIN = "cabin"
     private const val HVAC = "hvac"
+    private const val PROPERTY_MANAGER_KEY = "_property"
+
+    /** 给 USB 断电再上电一次（CarPlay 连接前自动重枚举用），成功返回 true */
+    @Synchronized
+    fun cycleUsbPower(ctx: Context): Boolean {
+        return try {
+            val mgr = getSystemManager(ctx) ?: return false
+            val method = Class.forName("android.extension.car.CarSystemManager")
+                .getMethod("requestUSBPowerOnOff", Int::class.javaPrimitiveType)
+            if (invokeUsbPower(method, mgr, 0) != "OK") return false
+            Thread.sleep(800)
+            var on = invokeUsbPower(method, mgr, 1)
+            if (on != "OK") {
+                Thread.sleep(500)
+                on = invokeUsbPower(method, mgr, 1)
+            }
+            on == "OK"
+        } catch (t: Throwable) {
+            Log.w(TAG, "USB 断电重连失败：${rootCause(t)}")
+            false
+        }
+    }
+
+    /** 懒创建 CarSystemManager：系统类里所有系统级接口（PIN/SN/USB 电源等）共用同一个实例 */
+    @Synchronized
+    private fun getSystemManager(ctx: Context): Any? {
+        systemManager?.let { return it }
+        val pm = propertyManager(ctx) ?: return null
+        val cls = Class.forName("android.extension.car.CarSystemManager")
+        val ctor = cls.constructors.firstOrNull {
+            it.parameterCount == 1 && it.parameterTypes[0].isInstance(pm)
+        } ?: run {
+            note("CarSystemManager 没有接收 CarPropertyManager 的构造器")
+            return null
+        }
+        return ctor.newInstance(pm).also { systemManager = it }
+    }
+
+    /** 读取二级工程模式 PIN 码（VENDOR_SYSTEM_PINCODE，String） */
+    fun getSystemPinCode(ctx: Context): String = readSystemString(ctx, "getSystemPINCode")
+
+    /** 读取系统 SN（VENDOR_SYSTEM_SERIALNUM，String） */
+    fun getSystemSerialNumber(ctx: Context): String = readSystemString(ctx, "getSystemSN")
+
+    private fun readSystemString(ctx: Context, methodName: String): String {
+        return try {
+            val mgr = getSystemManager(ctx) ?: return "不可用（${lastError ?: "未知"}）"
+            val raw = mgr.javaClass.getMethod(methodName).invoke(mgr)
+            val text = (raw as? String)?.trim().orEmpty()
+            if (text.isEmpty()) "未读取到" else text
+        } catch (t: Throwable) {
+            note("$methodName 失败：${rootCause(t)}")
+            "读取失败：${rootCause(t)}"
+        }
+    }
+
+    private fun propertyManager(ctx: Context): Any? {
+        if (managers[PROPERTY_MANAGER_KEY] == null) ensureConnected(ctx)
+        return managers[PROPERTY_MANAGER_KEY]
+    }
+
+    /** 供同模块其它车控监听器复用同一个 CarPropertyManager 连接 */
+    internal fun propertyManagerFor(ctx: Context): Any? = propertyManager(ctx)
+
+    private fun invokeUsbPower(method: Method, mgr: Any, value: Int): String {
+        return try {
+            method.invoke(mgr, value)
+            "OK"
+        } catch (t: Throwable) {
+            "FAIL ${rootCause(t)}"
+        }
+    }
+
+    // ==================== 锁车自动关窗 ====================
+
+    private const val PREFS_AUTO_CLOSE = "nui_car_auto"
+    private const val KEY_AUTO_CLOSE_WINDOWS = "auto_close_windows"
+    private const val AUTO_CLOSE_DEBOUNCE_MS = 15_000L
+
+    private const val PROP_MIRROR_FOLD_STATUS = 557854742
+    private const val PROP_ENGINE_STATUS = 557846530
+    private const val PROP_ISG_STATUS_1 = 557846531
+    private const val PROP_ISG_STATUS_2 = 557846532
+    private const val PROP_IGNITION_STATE = 289408009
+    private const val PROP_SUNROOF_APPLIED = 557854758
+    private const val PROP_SUNROOF_GLASS_STATUS = 557854754
+    private const val PROP_SUNROOF_BLIND_STATUS = 557854755
+    private const val PROP_WINDOW_DETAIL_OPEN_STATUS = 591409176
+    private const val PROP_WINDOW_AUTO_CLOSE = 591411201
+    private const val PROP_SUNROOF_GLASS_CLOSE = 557856773
+    private const val PROP_SUNROOF_BLIND_CLOSE = 557856774
+    private val WINDOW_AREAS = intArrayOf(16, 64, 256, 1024)
+
+    private val autoCloseExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "NUI.AutoCloseWindows").apply { isDaemon = true }
+    }
+
+    @Volatile private var autoLastMirror: Int? = null
+    /** 后视镜展开基线：运行状态下的后视镜值，熄火后从该值变为其他值即触发关窗 */
+    @Volatile private var autoMirrorUnfolded: Int? = null
+    @Volatile private var autoLastTriggerAt = 0L
+    @Volatile private var autoClosing = false
+    @Volatile private var autoCloseStarted = false
+    private var autoCloseListener: Any? = null
+
+    fun isAutoCloseWindowsEnabled(ctx: Context): Boolean {
+        return ctx.getSharedPreferences(PREFS_AUTO_CLOSE, Context.MODE_PRIVATE)
+            .getBoolean(KEY_AUTO_CLOSE_WINDOWS, true)
+    }
+
+    fun setAutoCloseWindowsEnabled(ctx: Context, enabled: Boolean) {
+        ctx.getSharedPreferences(PREFS_AUTO_CLOSE, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_AUTO_CLOSE_WINDOWS, enabled).apply()
+    }
+
+    private fun isEngineRunning(eng: Int?, isg1: Int?, isg2: Int?): Boolean {
+        return eng == 1 || eng == 3 || isg1 == 1 || isg1 == 2 || isg1 == 7 || isg2 == 2
+    }
+
+    /** 自动关窗专用静默读取：属性不可用/权限不足只返回 null，不污染 lastError */
+    private fun autoInt(ctx: Context, prop: Int, area: Int): Int? {
+        return try {
+            val pm = propertyManager(ctx) ?: return null
+            val m = pm.javaClass.getMethod(
+                "getIntProperty", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType
+            )
+            (m.invoke(pm, prop, area) as? Number)?.toInt()
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun isVehicleRunning(ctx: Context): Boolean {
+        val ign = autoInt(ctx, PROP_IGNITION_STATE, 0)
+        val eng = autoInt(ctx, PROP_ENGINE_STATUS, 0)
+        val isg1 = autoInt(ctx, PROP_ISG_STATUS_1, 0)
+        val isg2 = autoInt(ctx, PROP_ISG_STATUS_2, 0)
+        return ign == 4 || ign == 5 || isEngineRunning(eng, isg1, isg2)
+    }
+
+    /** 启动时记录后视镜基线，仅在车辆运行状态（后视镜处于展开位）时建立 */
+    private fun seedAutoCloseState(ctx: Context) {
+        try {
+            val mirror = autoInt(ctx, PROP_MIRROR_FOLD_STATUS, 0)
+            autoLastMirror = mirror
+            if (mirror != null && isVehicleRunning(ctx)) {
+                autoMirrorUnfolded = mirror
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "seedAutoCloseState 失败：${rootCause(t)}")
+        }
+    }
+
+    private fun handleAutoClosePropertyEvent(ctx: Context, prop: Int, status: Int, value: Any?) {
+        if (status != 0) return
+        when (prop) {
+            PROP_MIRROR_FOLD_STATUS -> {
+                val mirror = (value as? Number)?.toInt() ?: return
+                val prev = autoLastMirror
+                autoLastMirror = mirror
+                val base = autoMirrorUnfolded
+                if (base == null) {
+                    // 首次收到时异步确认车辆是否在运行，运行中的镜子值作为展开基线
+                    autoCloseExecutor.execute {
+                        if (isVehicleRunning(ctx)) autoMirrorUnfolded = mirror
+                    }
+                } else if (prev == base && mirror != base) {
+                    requestAutoClose(ctx)
+                }
+            }
+            PROP_ENGINE_STATUS, PROP_ISG_STATUS_1, PROP_ISG_STATUS_2 -> {
+                // 车辆运行起来时，后视镜一定处于展开位，用它刷新基线
+                val v = (value as? Number)?.toInt() ?: return
+                val running = when (prop) {
+                    PROP_ENGINE_STATUS -> v == 1 || v == 3
+                    PROP_ISG_STATUS_1 -> v == 1 || v == 2 || v == 7
+                    else -> v == 2
+                }
+                if (running) {
+                    autoLastMirror?.let { autoMirrorUnfolded = it }
+                }
+            }
+        }
+    }
+
+    /** 后视镜折叠且已熄火时关窗；15 秒防抖，避免重复下发 */
+    @Synchronized
+    private fun requestAutoClose(ctx: Context) {
+        val app = ctx.applicationContext
+        if (!isAutoCloseWindowsEnabled(app)) return
+        val now = SystemClock.elapsedRealtime()
+        if (autoClosing || (autoLastTriggerAt != 0L && now - autoLastTriggerAt < AUTO_CLOSE_DEBOUNCE_MS)) return
+        autoLastTriggerAt = now
+        autoClosing = true
+        autoCloseExecutor.execute {
+            try {
+                performAutoClose(app)
+            } catch (t: Throwable) {
+                Log.w(TAG, "autoClose: 执行失败 ${rootCause(t)}")
+            } finally {
+                autoClosing = false
+            }
+        }
+    }
+
+    private fun performAutoClose(ctx: Context) {
+        if (isVehicleRunning(ctx)) {
+            // 运行中手动折叠不算锁车；同时把当前后视镜值刷成展开基线，修正启动顺序/残留状态
+            autoMirrorUnfolded = autoLastMirror
+            return
+        }
+
+        val applied = autoInt(ctx, PROP_SUNROOF_APPLIED, 0)
+        val stateVals = WINDOW_AREAS.map { autoInt(ctx, PROP_WINDOW_DETAIL_OPEN_STATUS, it) }
+        val glass = autoInt(ctx, PROP_SUNROOF_GLASS_STATUS, 0)
+        val blind = autoInt(ctx, PROP_SUNROOF_BLIND_STATUS, 0)
+
+        var acted = false
+        for ((idx, area) in WINDOW_AREAS.withIndex()) {
+            if (stateVals[idx] != 0) {
+                setInt(ctx, CABIN, PROP_WINDOW_AUTO_CLOSE, area, 6)
+                acted = true
+            }
+        }
+        if (applied == 1) {
+            if (glass != 3) {
+                setInt(ctx, CABIN, PROP_SUNROOF_GLASS_CLOSE, 0, 2)
+                acted = true
+            }
+            if (blind != 3) {
+                setInt(ctx, CABIN, PROP_SUNROOF_BLIND_CLOSE, 0, 2)
+                acted = true
+            }
+        }
+        if (acted) Log.i(TAG, "autoClose: 已下发关窗/天窗关闭命令")
+    }
+
+    /** 启动锁车自动关窗监听（幂等）。成功返回 true；车机服务未就绪返回 false，由调用方稍后重试。 */
+    fun startAutoCloseWatcher(ctx: Context): Boolean {
+        return synchronized(this) {
+            if (autoCloseStarted) return true
+            val pm = propertyManager(ctx) ?: return false
+            try {
+                seedAutoCloseState(ctx)
+                val listenerCls = Class.forName(
+                    "android.car.hardware.property.CarPropertyManager\$CarPropertyEventListener",
+                    true,
+                    pm.javaClass.classLoader
+                )
+                val handler = java.lang.reflect.InvocationHandler { proxy, method, args ->
+                    when (method.name) {
+                        "onChangeEvent" -> {
+                            handleAutoCloseEvent(ctx, args?.getOrNull(0))
+                            null
+                        }
+                        "onErrorEvent" -> {
+                            Log.w(TAG, "autoClose: 属性监听错误 prop=${args?.getOrNull(0)} err=${args?.getOrNull(1)}")
+                            null
+                        }
+                        "toString" -> "NuiAutoCloseListener"
+                        "hashCode" -> System.identityHashCode(proxy)
+                        "equals" -> proxy === args?.getOrNull(0)
+                        else -> null
+                    }
+                }
+                val listener = Proxy.newProxyInstance(listenerCls.classLoader, arrayOf(listenerCls), handler)
+                val register = pm.javaClass.getMethod(
+                    "registerListener",
+                    listenerCls,
+                    Int::class.javaPrimitiveType,
+                    Float::class.javaPrimitiveType
+                )
+                for (id in listOf(
+                    PROP_MIRROR_FOLD_STATUS, PROP_ENGINE_STATUS,
+                    PROP_ISG_STATUS_1, PROP_ISG_STATUS_2
+                )) {
+                    register.invoke(pm, listener, id, 0f)
+                }
+                autoCloseListener = listener
+                autoCloseStarted = true
+                true
+            } catch (t: Throwable) {
+                Log.w(TAG, "启动锁车自动关窗监听失败：${rootCause(t)}")
+                false
+            }
+        }
+    }
+
+    private fun handleAutoCloseEvent(ctx: Context, rawValue: Any?) {
+        try {
+            if (rawValue == null) return
+            val prop = rawValue.javaClass.getMethod("getPropertyId").invoke(rawValue) as Int
+            val status = rawValue.javaClass.getMethod("getStatus").invoke(rawValue) as Int
+            val value = rawValue.javaClass.getMethod("getValue").invoke(rawValue)
+            handleAutoClosePropertyEvent(ctx, prop, status, value)
+        } catch (t: Throwable) {
+            Log.w(TAG, "autoClose: 事件解析失败 ${rootCause(t)}")
+        }
+    }
 
     private fun rootCause(t: Throwable): String {
         var e = t
