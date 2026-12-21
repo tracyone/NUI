@@ -29,6 +29,7 @@ import androidx.core.content.ContextCompat
 import com.nui.launcher.R
 import com.nui.launcher.UiTheme
 import com.nui.launcher.car.CarProps
+import com.nui.launcher.car.CarStateVoice
 import com.nui.launcher.car.UsbPhoneAutoPower
 import com.nui.launcher.music.MusicHost
 import com.nui.launcher.voice.NuiTts
@@ -97,6 +98,12 @@ class SettingsDialog(context: Context) : Dialog(context) {
     private lateinit var tvAboutSn: TextView
     private lateinit var tvAutoCloseWindowsStatus: TextView
     private lateinit var tvCarplayAutoUsbStatus: TextView
+    private lateinit var edGearVoiceP: EditText
+    private lateinit var edGearVoiceD: EditText
+    private lateinit var edGearVoiceN: EditText
+    private lateinit var edGearVoiceR: EditText
+    private lateinit var tvAutoHoldVoiceStatus: TextView
+    private lateinit var edAutoHoldVoiceText: EditText
     private var systemIdsLoading = false
 
     /** 系统 TTS 男声可用性：null=引擎未就绪（未知），false=不支持（置灰），true=支持 */
@@ -195,6 +202,25 @@ class SettingsDialog(context: Context) : Dialog(context) {
         edMusicLaunch = findViewById(R.id.edMusicLaunch)
         tvMapAppValue = findViewById(R.id.tvMapAppValue)
         tvCarplayAutoUsbStatus = findViewById(R.id.tvCarplayAutoUsbStatus)
+        edGearVoiceP = bindGearVoiceField(R.id.edGearVoiceP, "P")
+        edGearVoiceD = bindGearVoiceField(R.id.edGearVoiceD, "D")
+        edGearVoiceN = bindGearVoiceField(R.id.edGearVoiceN, "N")
+        edGearVoiceR = bindGearVoiceField(R.id.edGearVoiceR, "R")
+        tvAutoHoldVoiceStatus = findViewById(R.id.tvAutoHoldVoiceStatus)
+        edAutoHoldVoiceText = findViewById(R.id.edAutoHoldVoiceText)
+        bindAutoHoldVoiceField()
+        findViewById<View>(R.id.optAutoHoldVoice).setOnClickListener {
+            val appCtx = context.applicationContext
+            val next = !CarStateVoice.isAutoHoldVoiceEnabled(appCtx)
+            CarStateVoice.setAutoHoldVoiceEnabled(appCtx, next)
+            updateAutoHoldVoiceStatus()
+            android.widget.Toast.makeText(
+                context,
+                context.getString(if (next) R.string.auto_hold_voice_on else R.string.auto_hold_voice_off),
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+        }
+        updateAutoHoldVoiceStatus()
         updateCarplayAutoUsbStatus()
         findViewById<View>(R.id.optCarplayAutoUsb).setOnClickListener {
             val appCtx = context.applicationContext
@@ -854,6 +880,42 @@ class SettingsDialog(context: Context) : Dialog(context) {
         }
     }
 
+    private fun bindAutoHoldVoiceField() {
+        val appCtx = context.applicationContext
+        edAutoHoldVoiceText.setText(CarStateVoice.autoHoldVoiceText(appCtx))
+        edAutoHoldVoiceText.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: android.text.Editable?) {
+                CarStateVoice.setAutoHoldVoiceText(appCtx, s?.toString().orEmpty())
+            }
+        })
+    }
+
+    private fun updateAutoHoldVoiceStatus() {
+        val appCtx = context.applicationContext
+        val on = CarStateVoice.isAutoHoldVoiceEnabled(appCtx)
+        tvAutoHoldVoiceStatus.text = context.getString(
+            if (on) R.string.auto_hold_voice_on else R.string.auto_hold_voice_off
+        )
+        findViewById<View>(R.id.rowAutoHoldVoiceText).visibility = if (on) View.VISIBLE else View.GONE
+    }
+
+    /** 档位语音文字输入框：加载已保存值，编辑即保存（清空即不播报） */
+    private fun bindGearVoiceField(viewId: Int, gear: String): EditText {
+        val appCtx = context.applicationContext
+        val et = findViewById<EditText>(viewId)
+        et.setText(CarStateVoice.gearVoiceText(appCtx, gear))
+        et.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: android.text.Editable?) {
+                CarStateVoice.setGearVoiceText(appCtx, gear, s?.toString().orEmpty())
+            }
+        })
+        return et
+    }
+
     private fun updateAutoCloseWindowsStatus() {
         val on = CarProps.isAutoCloseWindowsEnabled(context.applicationContext)
         tvAutoCloseWindowsStatus.text = context.getString(
@@ -1026,6 +1088,22 @@ class SettingsDialog(context: Context) : Dialog(context) {
         edMapReturn.background = editBg
         edMusicLaunch.setTextColor(p.label)
         edMusicLaunch.background = editBg
+        findViewById<TextView>(R.id.groupTitleGearVoice).setTextColor(p.label)
+        findViewById<TextView>(R.id.tvGearVoiceHint).setTextColor(p.value)
+        for (labelId in listOf(
+            R.id.tvGearVoicePLabel, R.id.tvGearVoiceDLabel,
+            R.id.tvGearVoiceNLabel, R.id.tvGearVoiceRLabel
+        )) findViewById<TextView>(labelId).setTextColor(p.label)
+        for (et in listOf(edGearVoiceP, edGearVoiceD, edGearVoiceN, edGearVoiceR)) {
+            et.setTextColor(p.label)
+            et.background = editBg
+        }
+        findViewById<TextView>(R.id.tvAutoHoldVoiceLabel).setTextColor(p.label)
+        tvAutoHoldVoiceStatus.setTextColor(p.value)
+        findViewById<TextView>(R.id.tvAutoHoldVoiceTextLabel).setTextColor(p.label)
+        findViewById<TextView>(R.id.tvAutoHoldVoiceHint).setTextColor(p.value)
+        edAutoHoldVoiceText.setTextColor(p.label)
+        edAutoHoldVoiceText.background = editBg
         // 关于
         findViewById<TextView>(R.id.groupTitleAbout).setTextColor(p.value)
         findViewById<View>(R.id.dividerAbout).setBackgroundColor(p.divider)

@@ -24,10 +24,15 @@ import java.util.concurrent.ConcurrentHashMap
  */
 object CarStateVoice {
     private const val TAG = "CarStateVoice"
+    private const val PREFS = "nui_car_auto"
 
     private const val PROP_GEAR_SELECTION = 289408000
     private const val PROP_CURRENT_GEAR = 289408001
     private const val PROP_DOOR_OPEN_STATUS = 641740801
+    private const val PROP_AUTO_HOLD_STATUS = 557858817
+
+    // AVH_STAT：0=关闭，1=待机（白灯），2=已保持（绿灯），3=故障（黄灯）
+    private const val AUTO_HOLD_ACTIVE = 2
 
     // 该 ROM 的 CarSensorEventEx 档位枚举
     private const val GEAR_P = 0
@@ -50,6 +55,62 @@ object CarStateVoice {
 
     private val DOOR_AREAS = listOf(AREA_DRIVER, AREA_PASSENGER, AREA_REAR_LEFT, AREA_REAR_RIGHT)
 
+    private const val KEY_GEAR_VOICE_P = "gear_voice_text_p"
+    private const val KEY_GEAR_VOICE_D = "gear_voice_text_d"
+    private const val KEY_GEAR_VOICE_N = "gear_voice_text_n"
+    private const val KEY_GEAR_VOICE_R = "gear_voice_text_r"
+    private const val KEY_AUTO_HOLD_VOICE_ENABLED = "auto_hold_voice_enabled"
+    private const val KEY_AUTO_HOLD_VOICE_TEXT = "auto_hold_voice_text"
+
+    const val DEFAULT_AUTO_HOLD_VOICE_TEXT = "自动驻车已激活"
+
+    fun defaultGearVoiceText(gear: String): String = when (gear) {
+        "P" -> "动力系统已经断开"
+        "D" -> "动力系统就绪"
+        "N" -> "进入滑行状态"
+        "R" -> "倒车请注意"
+        else -> ""
+    }
+
+    private fun gearVoiceKey(gear: String): String? = when (gear) {
+        "P" -> KEY_GEAR_VOICE_P
+        "D" -> KEY_GEAR_VOICE_D
+        "N" -> KEY_GEAR_VOICE_N
+        "R" -> KEY_GEAR_VOICE_R
+        else -> null
+    }
+
+    /** 读取挂档播报文字；未配置返回默认值，用户清空则返回空串（表示不播报） */
+    fun gearVoiceText(ctx: Context, gear: String): String {
+        val key = gearVoiceKey(gear) ?: return ""
+        return ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(key, defaultGearVoiceText(gear)).orEmpty()
+    }
+
+    fun setGearVoiceText(ctx: Context, gear: String, text: String) {
+        val key = gearVoiceKey(gear) ?: return
+        ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(key, text).apply()
+    }
+
+    fun isAutoHoldVoiceEnabled(ctx: Context): Boolean =
+        ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_AUTO_HOLD_VOICE_ENABLED, true)
+
+    fun setAutoHoldVoiceEnabled(ctx: Context, enabled: Boolean) {
+        ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_AUTO_HOLD_VOICE_ENABLED, enabled).apply()
+    }
+
+    fun autoHoldVoiceText(ctx: Context): String =
+        ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_AUTO_HOLD_VOICE_TEXT, DEFAULT_AUTO_HOLD_VOICE_TEXT).orEmpty()
+
+    fun setAutoHoldVoiceText(ctx: Context, text: String) {
+        ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(KEY_AUTO_HOLD_VOICE_TEXT, text).apply()
+    }
+
     private var started = false
     private var listener: Any? = null
     private var tts: NuiTts? = null
@@ -57,6 +118,7 @@ object CarStateVoice {
     @Volatile private var lastGearRaw: Int? = null
     @Volatile private var gearSeeded = false
     @Volatile private var startupGraceUntil = 0L
+    @Volatile private var lastAutoHold: Int? = null
     private val doorOpen = ConcurrentHashMap<Int, Boolean>()
 
     @Synchronized
@@ -76,6 +138,7 @@ object CarStateVoice {
                 val v = readInt(pm, PROP_DOOR_OPEN_STATUS, area)
                 if (v != null) doorOpen[area] = v != 0
             }
+            lastAutoHold = readInt(pm, PROP_AUTO_HOLD_STATUS, 0)
             val listenerCls = Class.forName(
                 "android.car.hardware.property.CarPropertyManager\$CarPropertyEventListener",
                 true,
@@ -124,10 +187,15 @@ object CarStateVoice {
             } catch (t: Throwable) {
                 Log.w(TAG, "注册 DOOR_OPEN_STATUS 失败：${t.message}")
             }
+            try {
+                register.invoke(pm, l, PROP_AUTO_HOLD_STATUS, 0f)
+            } catch (t: Throwable) {
+                Log.w(TAG, "注册 AUTO_HOLD_STATUS 失败：${t.message}")
+            }
             listener = l
             started = true
             tts = NuiTts(app).also { it.warmUp() }
-            Log.i(TAG, "档位/车门语音监听已启动")
+            Log.i(TAG, "档位/车门/AutoHold 语音监听已启动")
             true
         } catch (t: Throwable) {
             Log.w(TAG, "启动失败：${t.message}")
@@ -157,6 +225,7 @@ object CarStateVoice {
             when (prop) {
                 PROP_GEAR_SELECTION, PROP_CURRENT_GEAR -> onGearValue(ctx, value)
                 PROP_DOOR_OPEN_STATUS -> onDoorValue(ctx, area, value)
+                PROP_AUTO_HOLD_STATUS -> onAutoHoldValue(ctx, value)
             }
         } catch (t: Throwable) {
             Log.w(TAG, "事件解析失败：${t.message}")
@@ -195,12 +264,10 @@ object CarStateVoice {
         }
         if (gear == prev) return
         lastGear = gear
-        val text = when (gear) {
-            "P" -> "动力系统已经断开"
-            "D" -> "动力系统就绪"
-            "N" -> "进入滑行状态"
-            "R" -> "倒车请注意"
-            else -> return
+        val text = gearVoiceText(ctx, gear).trim()
+        if (text.isEmpty()) {
+            Log.i(TAG, "档位:$gear -> 文字为空，不播报")
+            return
         }
         speak(ctx, "档位:$gear", text)
     }
@@ -224,6 +291,34 @@ object CarStateVoice {
         }
         val text = if (open) "${label}已开启" else "${label}已关闭"
         speak(ctx, "车门:$area", text)
+    }
+
+    private fun onAutoHoldValue(ctx: Context, value: Any?) {
+        val n = when (value) {
+            is Number -> value.toInt()
+            is Boolean -> if (value) 1 else 0
+            else -> return
+        }
+        val prev = lastAutoHold
+        if (prev == null) {
+            lastAutoHold = n
+            Log.i(TAG, "AutoHold 基线 value=$n")
+            return
+        }
+        if (n == prev) return
+        lastAutoHold = n
+        Log.i(TAG, "AutoHold 状态 $prev -> $n")
+        if (n != AUTO_HOLD_ACTIVE) return
+        if (!isAutoHoldVoiceEnabled(ctx)) {
+            Log.i(TAG, "AutoHold 语音开关关闭，不播报")
+            return
+        }
+        val text = autoHoldVoiceText(ctx).trim()
+        if (text.isEmpty()) {
+            Log.i(TAG, "AutoHold 播报文字为空，不播报")
+            return
+        }
+        speak(ctx, "AutoHold", text)
     }
 
     private fun speak(ctx: Context, tag: String, text: String) {

@@ -28,7 +28,7 @@
     <string name="carplay_auto_usb_power">carplay自动开关电</string>
     <string name="carplay_auto_usb_power_on">已开启</string>
     <string name="carplay_auto_usb_power_off">已关闭</string>
-    <string name="carplay_auto_usb_power_hint">检测到手机插入后自动给 USB 断电再上电一次，每个 NUI 进程只执行一次</string>
+    <string name="carplay_auto_usb_power_hint">NUI 启动后首次检测到 CarPlay 已连接（carplay_connect 稳定 1.2 秒）后自动给 USB 断电再上电一次，每个 NUI 进程只执行一次</string>
     <string name="about">关于</string>
     <string name="about_author">作者</string>
     <string name="about_version">版本</string>
@@ -37,6 +37,17 @@
     <string name="auto_close_windows">锁车自动关窗</string>
     <string name="auto_close_windows_on">已开启</string>
     <string name="auto_close_windows_off">已关闭</string>
+    <string name="gear_voice_title">档位语音文字</string>
+    <string name="gear_voice_hint">挂档时播报对应文字，留空则不播报</string>
+    <string name="gear_voice_p_label">P 档（驻车）</string>
+    <string name="gear_voice_d_label">D 档（前进）</string>
+    <string name="gear_voice_n_label">N 档（空挡）</string>
+    <string name="gear_voice_r_label">R 档（倒车）</string>
+    <string name="auto_hold_voice">自动驻车语音</string>
+    <string name="auto_hold_voice_on">已开启</string>
+    <string name="auto_hold_voice_off">已关闭</string>
+    <string name="auto_hold_voice_text_label">播报文字</string>
+    <string name="auto_hold_voice_hint">AUTO HOLD 进入已保持状态时播报，留空则不播报</string>
     <string name="restart_desktop">重启桌面</string>
     <string name="restart_desktop_hint">重启 NUI</string>
     <string name="theme_system">跟随系统</string>

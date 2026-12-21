@@ -792,6 +792,237 @@
                 android:layout_marginTop="8dp"
                 android:background="@color/settings_divider" />
 
+            <!-- 档位语音文字：留空不播报 -->
+            <TextView
+                android:id="@+id/groupTitleGearVoice"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:text="@string/gear_voice_title"
+                android:textColor="@color/settings_label"
+                android:textSize="15sp" />
+
+            <TextView
+                android:id="@+id/tvGearVoiceHint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp"
+                android:text="@string/gear_voice_hint"
+                android:textColor="@color/settings_value"
+                android:textSize="13sp" />
+
+            <LinearLayout
+                android:id="@+id/optGearVoiceP"
+                android:layout_width="match_parent"
+                android:layout_height="52dp"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp">
+
+                <TextView
+                    android:id="@+id/tvGearVoicePLabel"
+                    android:layout_width="110dp"
+                    android:layout_height="wrap_content"
+                    android:text="@string/gear_voice_p_label"
+                    android:textColor="@color/settings_label"
+                    android:textSize="16sp" />
+
+                <EditText
+                    android:id="@+id/edGearVoiceP"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_settings_edit"
+                    android:importantForAutofill="no"
+                    android:inputType="text"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp"
+                    android:singleLine="true"
+                    android:textColor="@color/settings_label"
+                    android:textSize="15sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/optGearVoiceD"
+                android:layout_width="match_parent"
+                android:layout_height="52dp"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp">
+
+                <TextView
+                    android:id="@+id/tvGearVoiceDLabel"
+                    android:layout_width="110dp"
+                    android:layout_height="wrap_content"
+                    android:text="@string/gear_voice_d_label"
+                    android:textColor="@color/settings_label"
+                    android:textSize="16sp" />
+
+                <EditText
+                    android:id="@+id/edGearVoiceD"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_settings_edit"
+                    android:importantForAutofill="no"
+                    android:inputType="text"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp"
+                    android:singleLine="true"
+                    android:textColor="@color/settings_label"
+                    android:textSize="15sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/optGearVoiceN"
+                android:layout_width="match_parent"
+                android:layout_height="52dp"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp">
+
+                <TextView
+                    android:id="@+id/tvGearVoiceNLabel"
+                    android:layout_width="110dp"
+                    android:layout_height="wrap_content"
+                    android:text="@string/gear_voice_n_label"
+                    android:textColor="@color/settings_label"
+                    android:textSize="16sp" />
+
+                <EditText
+                    android:id="@+id/edGearVoiceN"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_settings_edit"
+                    android:importantForAutofill="no"
+                    android:inputType="text"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp"
+                    android:singleLine="true"
+                    android:textColor="@color/settings_label"
+                    android:textSize="15sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/optGearVoiceR"
+                android:layout_width="match_parent"
+                android:layout_height="52dp"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp">
+
+                <TextView
+                    android:id="@+id/tvGearVoiceRLabel"
+                    android:layout_width="110dp"
+                    android:layout_height="wrap_content"
+                    android:text="@string/gear_voice_r_label"
+                    android:textColor="@color/settings_label"
+                    android:textSize="16sp" />
+
+                <EditText
+                    android:id="@+id/edGearVoiceR"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_settings_edit"
+                    android:importantForAutofill="no"
+                    android:inputType="text"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp"
+                    android:singleLine="true"
+                    android:textColor="@color/settings_label"
+                    android:textSize="15sp" />
+            </LinearLayout>
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_marginTop="8dp"
+                android:background="@color/settings_divider" />
+
+            <!-- 自动驻车语音：默认开启，开启时可编辑播报文字 -->
+            <LinearLayout
+                android:id="@+id/optAutoHoldVoice"
+                android:layout_width="match_parent"
+                android:layout_height="56dp"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp">
+
+                <TextView
+                    android:id="@+id/tvAutoHoldVoiceLabel"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@string/auto_hold_voice"
+                    android:textColor="@color/settings_label"
+                    android:textSize="17sp" />
+
+                <TextView
+                    android:id="@+id/tvAutoHoldVoiceStatus"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/auto_hold_voice_on"
+                    android:textColor="@color/settings_value"
+                    android:textSize="14sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/rowAutoHoldVoiceText"
+                android:layout_width="match_parent"
+                android:layout_height="52dp"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp">
+
+                <TextView
+                    android:id="@+id/tvAutoHoldVoiceTextLabel"
+                    android:layout_width="110dp"
+                    android:layout_height="wrap_content"
+                    android:text="@string/auto_hold_voice_text_label"
+                    android:textColor="@color/settings_label"
+                    android:textSize="16sp" />
+
+                <EditText
+                    android:id="@+id/edAutoHoldVoiceText"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_settings_edit"
+                    android:importantForAutofill="no"
+                    android:inputType="text"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp"
+                    android:singleLine="true"
+                    android:textColor="@color/settings_label"
+                    android:textSize="15sp" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/tvAutoHoldVoiceHint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp"
+                android:text="@string/auto_hold_voice_hint"
+                android:textColor="@color/settings_value"
+                android:textSize="13sp" />
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_marginTop="8dp"
+                android:background="@color/settings_divider" />
+
             <LinearLayout
                 android:id="@+id/recordList"
                 android:layout_width="match_parent"
