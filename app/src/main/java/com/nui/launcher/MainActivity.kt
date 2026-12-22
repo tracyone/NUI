@@ -184,7 +184,19 @@ class MainActivity : AppCompatActivity() {
     private var desktopMapContainer: android.widget.FrameLayout? = null
     private var desktopRightPanel: FrameLayout? = null
     private var desktopRightPanelContent: LinearLayout? = null
+    private var desktopRightPanelCover: ImageView? = null
+    private var desktopClockArea: LinearLayout? = null
+    private var desktopClockTime: TextView? = null
+    private var desktopClockDate: TextView? = null
+    private var desktopMusicPanel: com.google.android.material.card.MaterialCardView? = null
     private var desktopVideoOverlay: FrameLayout? = null
+    /** 右侧面板自适应：导航/巡航挤压时优先保时间+导航，压缩音乐区（最低只剩三按钮高度） */
+    private var rightPanelLayoutScheduled = false
+    private var rightPanelAdaptiveActive = false
+    private var preferredMusicHeightPx = -1
+    private var rightPanelCoverBitmap: android.graphics.Bitmap? = null
+    private var clockDateForcedHidden = false
+    private var savedClockDateBlockPx = 0
     // 视频画中画小窗（activity_main.xml 顶层）：切离桌面页时承载播放器 UI
     private var videoPipContainer: FrameLayout? = null
     private var videoPipWindow: FrameLayout? = null
@@ -198,6 +210,7 @@ class MainActivity : AppCompatActivity() {
     private var desktopBtnNavHome: View? = null
     private var desktopBtnNavCompany: View? = null
     private var desktopBtnNavFavorite: View? = null
+    private var desktopNavRow: View? = null
     private var desktopNavInfoOverlay: View? = null
     private var desktopLightBar: View? = null
     private var minusLightBar: View? = null
@@ -2088,7 +2101,13 @@ class MainActivity : AppCompatActivity() {
         desktopMapContainer = v.findViewById(R.id.mapContainer)
         desktopRightPanel = v.findViewById(R.id.rightPanel)
         desktopRightPanelContent = v.findViewById(R.id.rightPanelContent)
+        desktopRightPanelCover = v.findViewById(R.id.rightPanelCover)
+        desktopClockArea = v.findViewById(R.id.clockArea)
+        desktopClockTime = v.findViewById(R.id.clockTime)
+        desktopClockDate = v.findViewById(R.id.clockDate)
+        desktopMusicPanel = v.findViewById(R.id.musicPanel)
         desktopVideoOverlay = v.findViewById(R.id.videoOverlay)
+        bindRightPanelAdaptive(v)
         // page0 的 ViewHolder 可能被回收重建：视频播放中把播放器 UI 迁到新容器，保持悬浮播放。
         // 画中画模式下（视频在小窗）不迁回桌面，等真正回到桌面页由 exitVideoPip 处理。
         if (::videoHost.isInitialized && videoHost.isActive() && !videoPipActive) {
@@ -2102,6 +2121,7 @@ class MainActivity : AppCompatActivity() {
         }
         desktopBtnSwitchMap = v.findViewById(R.id.btnSwitchMap)
         desktopMusicContainer = v.findViewById(R.id.musicContainer)
+        desktopNavRow = v.findViewById(R.id.navRow)
         desktopBtnNavHome = v.findViewById(R.id.btnNavHome)
         desktopBtnNavCompany = v.findViewById(R.id.btnNavCompany)
         desktopBtnNavFavorite = v.findViewById(R.id.btnNavFavorite)
@@ -2121,6 +2141,7 @@ class MainActivity : AppCompatActivity() {
                 setupMap(); setupNav(); setupMusic(); setupVideo(); setupWallpaper(); syncRightPanel()
                 applyDockStyle()
                 applyTheme()
+                scheduleRightPanelLayout()
                 // mapHost 就绪后按当前开关重算悬浮地图上下边界（onCreate/onResume 时
                 // mapHost 尚未初始化，applySystemDock 会跳过 setVerticalInsets）
                 applySystemDock()
@@ -2992,6 +3013,8 @@ class MainActivity : AppCompatActivity() {
                 // 音乐窗口圆角随 dock 形态：贴边矩形 / 悬浮 24dp（与地图卡片、右侧面板统一）
                 mp.radius = if (panelEdge) 0f else 24 * density
             }
+            // 右侧面板自适应态背景（压缩时半透明 + 音乐卡透明）统一由 helper 覆盖
+            updateRightPanelBackground()
             // 视频悬浮窗（若正在显示）同样跟随形态
             applyVideoWindowRadius()
         }
@@ -3022,6 +3045,7 @@ class MainActivity : AppCompatActivity() {
             rp.findViewById<TextView>(R.id.navLabelHome)?.let { it.setTextColor(panelText); it.setTypeface(null, Typeface.BOLD); it.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f) }
             rp.findViewById<TextView>(R.id.navLabelCompany)?.let { it.setTextColor(panelText); it.setTypeface(null, Typeface.BOLD); it.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f) }
             rp.findViewById<TextView>(R.id.navLabelFavorite)?.let { it.setTextColor(panelText); it.setTypeface(null, Typeface.BOLD); it.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f) }
+            updateRightPanelBackground()
         }
     }
 
@@ -3574,6 +3598,195 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** 右侧面板自适应：绑定时挂全局布局监听，导航卡/红绿灯条显隐或高度变化都会重新分配高度 */
+    private fun bindRightPanelAdaptive(v: View) {
+        desktopRightPanel?.let { rp ->
+            rp.clipToOutline = true
+            rp.outlineProvider = object : android.view.ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: android.graphics.Outline) {
+                    val edge = UiTheme.dockStyle(this@MainActivity) == UiTheme.DockStyle.EDGE
+                    outline.setRoundRect(0, 0, view.width, view.height, if (edge) 0f else 24 * resources.displayMetrics.density)
+                }
+            }
+            rp.invalidateOutline()
+        }
+        desktopRightPanelContent?.viewTreeObserver?.addOnGlobalLayoutListener { scheduleRightPanelLayout() }
+        desktopRightPanelContent?.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> scheduleRightPanelLayout() }
+        desktopNavRow?.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> scheduleRightPanelLayout() }
+        desktopNavInfoOverlay?.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> scheduleRightPanelLayout() }
+        desktopLightBar?.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> scheduleRightPanelLayout() }
+        desktopMusicPanel?.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
+            if (l == ol && t == ot && r == or && b == ob) return@addOnLayoutChangeListener
+            val h = b - t
+            if (h > 0 && !rightPanelAdaptiveActive && isRightPanelNormalState()) {
+                val lp = desktopMusicPanel?.layoutParams
+                if (lp != null && lp.height == ViewGroup.LayoutParams.WRAP_CONTENT) preferredMusicHeightPx = h
+            }
+            scheduleRightPanelLayout()
+        }
+    }
+
+    private fun isRightPanelNormalState(): Boolean {
+        val navVisible = desktopNavInfoOverlay?.visibility == View.VISIBLE
+        val lightVisible = desktopLightBar?.visibility == View.VISIBLE
+        return !navVisible && !lightVisible
+    }
+
+    private fun scheduleRightPanelLayout() {
+        if (rightPanelLayoutScheduled) return
+        rightPanelLayoutScheduled = true
+        binding.root.post {
+            rightPanelLayoutScheduled = false
+            updateRightPanelLayout()
+        }
+    }
+
+    private fun measureViewHeight(view: View, widthPx: Int): Int {
+        if (view.visibility == View.GONE) return 0
+        val wSpec = View.MeasureSpec.makeMeasureSpec(widthPx.coerceAtLeast(0), View.MeasureSpec.EXACTLY)
+        val hSpec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        view.measure(wSpec, hSpec)
+        return view.measuredHeight
+    }
+
+    /**
+     * 计算右侧面板剩余高度：导航卡/红绿灯条/时钟自然高度优先保留，剩余给音乐区；
+     * 空间不够时依次：隐藏时钟日期 → 音乐压到三按钮最小高度；仍然不够则解除时钟 weight，
+     * 宁可底部音乐贴边裁切，也保证时间与导航永远可见。
+     */
+    private fun updateRightPanelLayout() {
+        if (isDestroyed || isFinishing) return
+        val content = desktopRightPanelContent ?: return
+        val panel = desktopMusicPanel ?: return
+        val clockArea = desktopClockArea ?: return
+        if (content.visibility != View.VISIBLE) return
+        val cw = content.width - content.paddingLeft - content.paddingRight
+        val ch = content.height - content.paddingTop - content.paddingBottom
+        if (cw <= 0 || ch <= 0) return
+        val nav = desktopNavInfoOverlay
+        val navRow = desktopNavRow
+        val light = desktopLightBar
+        val navInfoH = if (nav?.visibility == View.VISIBLE && nav.height > 0) nav.height else 0
+        val navRowH = if (navRow?.visibility == View.VISIBLE && navRow.height > 0) navRow.height else 0
+        val topH = navInfoH + navRowH
+        val lightH = if (light?.visibility == View.VISIBLE && light.height > 0) {
+            light.height + ((light.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin ?: 0)
+        } else 0
+        val clockMargin = (clockArea.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin ?: 0
+        val musicMargin = (panel.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin ?: 0
+
+        // 日期块高度缓存（强制隐藏日期时用它还原完整时钟自然高度）
+        val dateView = desktopClockDate
+        if (dateView != null && dateView.visibility == View.VISIBLE) {
+            val dh = dateView.height.takeIf { it > 0 } ?: measureViewHeight(dateView, cw)
+            val dm = (dateView.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin ?: 0
+            if (dh > 0) savedClockDateBlockPx = dh + dm
+        }
+        val measuredClock = measureViewHeight(clockArea, cw)
+        if (measuredClock <= 0) return
+        val clockFullNeed = measuredClock + if (clockDateForcedHidden) savedClockDateBlockPx else 0
+        val clockReducedNeed = (clockFullNeed - savedClockDateBlockPx).coerceAtLeast(0)
+
+        // 普通无导航状态（顶部还是回家/公司/收藏按钮）：记住音乐区自然高度，作为之后压缩的上限基准
+        val normal = navInfoH == 0 && lightH == 0
+        if (normal && !rightPanelAdaptiveActive) {
+            val lp = panel.layoutParams
+            if (lp.height == ViewGroup.LayoutParams.WRAP_CONTENT && panel.height > 0) {
+                preferredMusicHeightPx = panel.height
+            }
+        }
+        val preferred = preferredMusicHeightPx.takeIf { it > 0 }
+            ?: panel.height.takeIf { it > 0 }
+            ?: dpPx(280)
+        val minMusic = if (::musicHost.isInitialized) musicHost.minHeightPx() else dpPx(48)
+
+        val availableFull = ch - topH - lightH - clockMargin - musicMargin - clockFullNeed
+        val availableReduced = ch - topH - lightH - clockMargin - musicMargin - clockReducedNeed
+        var hideDate = false
+        var available = availableFull
+        if (available < minMusic && savedClockDateBlockPx > 0 && availableReduced > available) {
+            hideDate = true
+            available = availableReduced
+        }
+        // 中途可能因时钟/导航重新布局，若日期不是本次强制隐藏则恢复
+        if (dateView != null) {
+            val want = if (hideDate) View.GONE else View.VISIBLE
+            if (dateView.visibility != want) dateView.visibility = want
+            clockDateForcedHidden = hideDate
+        }
+        var collapseClockWeight = false
+        if (available < minMusic) {
+            collapseClockWeight = true
+            val clockNeed = if (hideDate) clockReducedNeed else clockFullNeed
+            available = (ch - topH - lightH - clockMargin - musicMargin - clockNeed).coerceAtLeast(0)
+        }
+        val clp = clockArea.layoutParams as? LinearLayout.LayoutParams
+        if (clp != null) {
+            val wantWeight = if (collapseClockWeight) 0f else 1f
+            val wantHeight = if (collapseClockWeight) ViewGroup.LayoutParams.WRAP_CONTENT else 0
+            if (clp.weight != wantWeight || clp.height != wantHeight) {
+                clp.weight = wantWeight
+                clp.height = wantHeight
+                clockArea.layoutParams = clp
+            }
+        }
+
+        val constrained = available < preferred
+        val targetHeight = if (constrained) available.coerceAtLeast(minMusic) else ViewGroup.LayoutParams.WRAP_CONTENT
+        val panelLp = panel.layoutParams
+        if (panelLp.height != targetHeight) {
+            panelLp.height = targetHeight
+            panel.layoutParams = panelLp
+        }
+        val effectiveHeight = if (constrained) targetHeight else preferred
+        if (::musicHost.isInitialized) {
+            // 音乐区被压缩时：封面交给右侧面板全区域背景（centerCrop 铺满），音乐卡透明
+            musicHost.setExternalCoverMode(constrained)
+            musicHost.applyAvailableHeight(effectiveHeight)
+        }
+        if (rightPanelAdaptiveActive != constrained) {
+            rightPanelAdaptiveActive = constrained
+            updateRightPanelCoverVisibility()
+            updateRightPanelBackground()
+        }
+    }
+
+    /** 压缩模式下全区域封面仅在“有封面 + 正处于压缩状态”显示；普通状态保持原音乐卡封面 */
+    private fun updateRightPanelCoverVisibility() {
+        val iv = desktopRightPanelCover ?: return
+        val show = rightPanelAdaptiveActive && rightPanelCoverBitmap != null
+        iv.visibility = if (show) View.VISIBLE else View.GONE
+    }
+
+    /** 右侧面板背景/音乐卡样式：随主题与自适应状态刷新（压缩时面板半透明压暗/压亮 + 音乐卡透明） */
+    private fun updateRightPanelBackground() {
+        val rp = desktopRightPanel ?: return
+        val p = UiTheme.palette(this)
+        val dark = UiTheme.isDark(this)
+        val edge = UiTheme.dockStyle(this) == UiTheme.DockStyle.EDGE
+        val panelColor = if (rightPanelAdaptiveActive) {
+            val alpha = if (dark) 0xB8 else 0xA8
+            (p.panelBg and 0x00FFFFFF) or (alpha shl 24)
+        } else p.panelBg
+        desktopRightPanelContent?.background = GradientDrawable().apply {
+            setColor(panelColor)
+            cornerRadius = if (edge) 0f else 24 * resources.displayMetrics.density
+            setStroke(1, p.divider)
+        }
+        (desktopMusicPanel ?: rp.findViewById<MaterialCardView>(R.id.musicPanel))?.let { mp ->
+            mp.radius = if (edge) 0f else 24 * resources.displayMetrics.density
+            mp.strokeWidth = 0
+            if (rightPanelAdaptiveActive) {
+                mp.setCardBackgroundColor(Color.TRANSPARENT)
+                mp.cardElevation = 0f
+            } else {
+                mp.setCardBackgroundColor(p.mapBg)
+                mp.cardElevation = 6 * resources.displayMetrics.density
+            }
+        }
+        rp.invalidateOutline()
+    }
+
     private fun setupMusic() {
         // Activity 可能被系统重建（stateNotNeeded）后再次 onCreate：先销毁旧实例，
         // 避免新旧两个 MusicHost 并存（旧实例的自动恢复不受新实例 userPaused 约束 → 暂停后自动播放）
@@ -3581,6 +3794,11 @@ class MainActivity : AppCompatActivity() {
             musicHost.onDestroy()
         }
         musicHost = MusicHost(this, desktopMusicContainer!!)
+        musicHost.onCoverChanged = { bmp ->
+            rightPanelCoverBitmap = bmp
+            desktopRightPanelCover?.setImageBitmap(bmp)
+            updateRightPanelCoverVisibility()
+        }
         musicHost.onHideFloat = { mapHost.closeFloat(); musicHost.setMusicFloatVisible(false) }
         musicHost.onShowFloat = {
             if (binding.viewPager.currentItem == 1) {

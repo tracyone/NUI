@@ -97,6 +97,20 @@ class MusicHost(
      * 不再覆盖容器内容，避免音乐会话变化把正在播放的视频顶掉。视频关闭后置 false 并 refresh。
      */
     @Volatile var uiSuspended = false
+
+    /** 右侧面板自适应分配给音乐区的可用高度（px）；<=0 表示尚未计算 */
+    @Volatile private var adaptiveHeightPx = 0
+    /** 经典样式当前视图引用：空间压缩时逐级隐藏歌名/歌手，最低只保留三颗控制按钮 */
+    private var compactCol: LinearLayout? = null
+    private var compactTitle: TextView? = null
+    private var compactArtist: TextView? = null
+    private var compactRow: View? = null
+    private var compactRowLp: LinearLayout.LayoutParams? = null
+    private var compactLevel = -1
+    /** 封面已交给右侧面板全区域背景显示时，音乐容器自身不再铺封面（避免小区域里拉伸） */
+    private var externalCoverMode = false
+    /** 封面变化回调：MainActivity 用它更新 rightPanelCover（centerCrop，铺满整个右侧面板） */
+    var onCoverChanged: ((Bitmap?) -> Unit)? = null
     private fun pauseForTts() {
         val c = currentController ?: return
         val st = c.playbackState ?: return
@@ -533,6 +547,68 @@ class MusicHost(
     /** 所有注册过回调的 controller：onDestroy 时逐一注销，杜绝 Activity 重建后旧实例回调泄漏 */
     private val registeredControllers = mutableSetOf<MediaController>()
 
+    /** 音乐区极端最小高度：就是上一首/播放/下一首三颗按钮本身的高度（48dp） */
+    fun minHeightPx(): Int = dp(48)
+
+    /** MainActivity 的自适应布局算好可用高度后调用：按高度调整歌曲信息显示级别 */
+    fun applyAvailableHeight(heightPx: Int) {
+        adaptiveHeightPx = heightPx.coerceAtLeast(0)
+        applyCompactAdaptive()
+    }
+
+    /** 切换封面是否由右侧面板全区域背景承载（导航/巡航挤压音乐区时启用） */
+    fun setExternalCoverMode(enabled: Boolean) {
+        if (externalCoverMode == enabled) return
+        externalCoverMode = enabled
+        applyContainerCover()
+    }
+
+    /** 容器背景封面：普通模式铺满音乐卡；全区域封面模式让位给 rightPanelCover，避免重复拉伸 */
+    private fun applyContainerCover() {
+        val art = lastCover
+        if (!externalCoverMode && art != null) {
+            container.background = android.graphics.drawable.BitmapDrawable(context.resources, art).apply {
+                gravity = android.view.Gravity.FILL
+            }
+        } else {
+            container.background = null
+        }
+    }
+
+    /** 根据当前音乐区高度决定经典布局显示级别：
+     *  0=歌名+歌手+按钮；1=歌名+按钮；2=只有按钮（高度不够时逐级让位给时间/导航） */
+    private fun applyCompactAdaptive() {
+        val col = compactCol ?: return
+        val row = compactRow ?: return
+        val h = if (adaptiveHeightPx > 0) adaptiveHeightPx else container.height
+        if (h <= 0) return
+        val titleH = compactTitle?.takeIf { it.height > 0 }?.height ?: dp(26)
+        val artistH = compactArtist?.takeIf { it.height > 0 }?.height ?: dp(21)
+        val rowH = row.takeIf { it.height > 0 }?.height ?: dp(48)
+        val fullNeed = dp(36) + titleH + artistH + dp(2) + dp(6) + rowH
+        val titleNeed = dp(16) + titleH + dp(6) + rowH
+        val level = when {
+            h >= fullNeed -> 0
+            h >= titleNeed -> 1
+            else -> 2
+        }
+        if (level == compactLevel) return
+        compactLevel = level
+        compactTitle?.visibility = if (level <= 1) View.VISIBLE else View.GONE
+        compactArtist?.visibility = if (level == 0) View.VISIBLE else View.GONE
+        val padV = when (level) { 0 -> dp(18); 1 -> dp(8); else -> 0 }
+        col.setPadding(dp(12), padV, dp(12), padV)
+        compactRowLp?.topMargin = if (level <= 1) dp(6) else 0
+        row.requestLayout()
+        // level=2 时让 col 填满面板，把仅剩的按钮行垂直居中
+        col.layoutParams = if (level == 2) {
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+        } else {
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT)
+        }
+        col.gravity = Gravity.CENTER
+    }
+
     /** 渲染播放中：封面 + 标题 + 艺术家 + 控制按钮 + 歌词（竖排） */
     private fun renderPlaying(controller: MediaController) {
         if (uiSuspended) return
@@ -557,6 +633,12 @@ class MusicHost(
             container, android.transition.AutoTransition().setDuration(220)
         )
         container.removeAllViews()
+        compactCol = null
+        compactTitle = null
+        compactArtist = null
+        compactRow = null
+        compactRowLp = null
+        compactLevel = -1
         val md = controller.metadata
         val newTitle = md?.getString(MediaMetadata.METADATA_KEY_TITLE)
         val newArtist = md?.getString(MediaMetadata.METADATA_KEY_ARTIST)
@@ -641,14 +723,9 @@ class MusicHost(
         maybeFetchLyric()
 
         val p = UiTheme.palette(context)
-        // 有封面时作为音乐区背景铺满，无封面时透明透出壁纸
-        if (art != null) {
-            container.background = android.graphics.drawable.BitmapDrawable(context.resources, art).apply {
-                gravity = android.view.Gravity.FILL
-            }
-        } else {
-            container.background = null
-        }
+        // 有封面时同步给右侧面板全区域背景（压缩模式用 centerCrop 铺满整个面板）并铺到音乐卡
+        onCoverChanged?.invoke(art)
+        applyContainerCover()
         // 外观设置（不再按封面有无自动切换，避免不稳定）：
         //   - 经典：固定小矩形卡片（歌名 + 歌手 + 播放/上一首/下一首按钮）
         //   - 黑胶唱片：固定唱碟大布局（黑胶 + 封面 + 唱臂），无封面时显示纯黑胶盘面
@@ -844,20 +921,26 @@ class MusicHost(
             gravity = Gravity.CENTER
             setPadding(dp(12), dp(18), dp(12), dp(18))
         }
+        compactCol = col
+        compactLevel = -1
         val compactDark = UiTheme.isDark(context)
         val compactColor = if (compactDark) 0xFFFFFFFF.toInt() else 0xFF000000.toInt()
         // 歌名
-        col.addView(TextView(context).apply {
+        val titleView = TextView(context).apply {
             text = title; setTextColor(compactColor); textSize = 20f
             setTypeface(null, Typeface.BOLD)
             maxLines = 1; ellipsize = TextUtils.TruncateAt.END; gravity = Gravity.CENTER
-        })
+        }
+        compactTitle = titleView
+        col.addView(titleView)
         // 歌手
-        col.addView(TextView(context).apply {
+        val artistView = TextView(context).apply {
             text = artist; setTextColor(compactColor); textSize = 16f
             setTypeface(null, Typeface.BOLD)
             maxLines = 1; ellipsize = TextUtils.TruncateAt.END; gravity = Gravity.CENTER
-        }, LinearLayout.LayoutParams(
+        }
+        compactArtist = artistView
+        col.addView(artistView, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
         ).apply { topMargin = dp(2) })
 
@@ -884,11 +967,17 @@ class MusicHost(
         row.addView(ctrlBtn(android.R.drawable.ic_media_next) {
             safe { controller.transportControls.skipToNext() }
         }, LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginStart = dp(4); marginEnd = dp(4) })
-        col.addView(row, LinearLayout.LayoutParams(
+        compactRow = row
+        val rowLp = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { topMargin = dp(6) })
+        ).apply { topMargin = dp(6) }
+        compactRowLp = rowLp
+        col.addView(row, rowLp)
 
         container.addView(col)
+        // 应用当前可用高度（可能在渲染前已被 MainActivity 压缩）
+        container.post { applyCompactAdaptive() }
+        applyCompactAdaptive()
         // 单击封面/卡片非按钮区：进入绑定的音乐 App 并停留（不自动回桌面）；长按：弹"选择音乐 App"对话框（与大布局一致）
         col.setOnClickListener { launchPreferredApp(autoReturn = false) }
         col.setOnLongClickListener {
@@ -1060,7 +1149,9 @@ class MusicHost(
         hideLyricFloat()
 
         // 清掉上一首铺在容器上的封面背景，避免启动卡还残留旧专辑图
-        container.background = null
+        onCoverChanged?.invoke(null)
+        applyContainerCover()
+        compactCol = null; compactTitle = null; compactArtist = null; compactRow = null; compactRowLp = null; compactLevel = -1
         container.removeAllViews()
         val p = UiTheme.palette(context)
         val v = LinearLayout(context).apply {

@@ -47,6 +47,17 @@
         android:layout_marginBottom="8dp"
         android:layout_marginEnd="8dp">
 
+        <!-- 全区域封面背景：仅右侧空间不足、音乐区被压缩时显示（cover centerCrop 不拉伸，
+             铺满整个右侧面板并裁成面板圆角；普通状态隐藏，保持原视觉） -->
+        <ImageView
+            android:id="@+id/rightPanelCover"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:scaleType="centerCrop"
+            android:contentDescription="@null"
+            android:importantForAccessibility="no"
+            android:visibility="gone" />
+
         <!-- 面板内容层：导航按钮 / 时钟 / 音乐区（padding + 背景原属 rightPanel，移到这里） -->
         <LinearLayout
             android:id="@+id/rightPanelContent"
@@ -220,6 +231,7 @@
 
         <!-- 时钟区：大时间 + 日期 + 天气 -->
         <LinearLayout
+            android:id="@+id/clockArea"
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1"
