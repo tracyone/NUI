@@ -31,6 +31,7 @@ import androidx.core.content.edit
 import androidx.localbroadcastmanager.content.LocalBroadcastManager
 import android.content.BroadcastReceiver
 import android.content.IntentFilter
+import com.nui.launcher.AutoReturn
 import com.nui.launcher.UiTheme
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -823,9 +824,10 @@ class MusicHost(
 
         container.setTag(R.id.tag_lyric_view, lyricView)
         container.setTag(R.id.tag_lyric_lines, lyricLines)
-        // 持久歌词循环：只在未启动时启动一次，不再被高频渲染反复重置
-        if (!lyricTickRunning) {
+        // 持久歌词循环：只在页面/窗口可见时运行，退后台/应用列表页不空转
+        if (desktopVisible && !lyricTickRunning) {
             lyricTickRunning = true
+            handler.removeCallbacks(lyricTick)
             handler.post(lyricTick)
         }
         // 重建后立即同步一次当前歌词行（不等下一次 tick，避免先闪 ♪/暂无歌词）
@@ -899,8 +901,9 @@ class MusicHost(
         val lyricView = TextView(context)
         container.setTag(R.id.tag_lyric_view, lyricView)
         container.setTag(R.id.tag_lyric_lines, lyricLines)
-        if (!lyricTickRunning) {
+        if (desktopVisible && !lyricTickRunning) {
             lyricTickRunning = true
+            handler.removeCallbacks(lyricTick)
             handler.post(lyricTick)
         }
         refreshLyric()
@@ -1076,7 +1079,7 @@ class MusicHost(
         container.addView(v)
         // 清空负一屏音乐区
         onMinusMusic?.invoke("", "", null, false)
-        onMinusLyric?.invoke("", "")
+        emitMinusLyric("", "")
     }
 
     /** 所有绑定音乐统一走网易云歌词：切歌后总是触发（播放器自带歌词仅作网易云结果到达前的临时显示），
@@ -1139,35 +1142,24 @@ class MusicHost(
                 runCatching { context.startActivity(i) }
                 // 用户主动进入 App：停留，不自动回桌面（浮窗随 onResume 恢复）
                 if (!autoReturn) return
-                // 延迟返回 NUI；车机音乐 App 冷启动慢，首次返回后可能其初始化完成又抢回前台，
-                // 补发一次夺回桌面（与 MapHost.goBackToNui 双保险同策略）。
-                // 带 EXTRA_AUTO_BACK：第二次返回时 NUI 可能已在前台，只保持当前页，
-                // 避免误触发 onNewIntent 的 page 切换/外部恢复逻辑
+                // 延迟返回 NUI；车机音乐 App 冷启动慢，统一交给 AutoReturn 按 NUI 生命周期重试，
+                // 避免 App 初始化完成晚于固定两次 HOME 后又抢回前台。
+                // 带 EXTRA_AUTO_BACK：只保持当前页，不触发 onNewIntent 的 page 切换/外部恢复逻辑
                 val backDelayMs = returnDelayMs.coerceAtLeast(500L)
-                handler.postDelayed({ backToNui() }, backDelayMs)
-                handler.postDelayed({ backToNui() }, backDelayMs + 2500L)
-                // 回 NUI 后延迟更久再恢复地图浮窗：让酷我 FloatApp 先创建，高德后创建在 z-order 上层
-                handler.postDelayed({ onShowFloat?.invoke() }, backDelayMs + 5000L)
+                AutoReturn.schedule(
+                    context = context,
+                    delayMs = backDelayMs,
+                    forceDesktop = false,
+                    onDone = {
+                        // 回 NUI 后再延迟恢复地图浮窗：让酷我 FloatApp 先创建，高德后创建在 z-order 上层
+                        handler.postDelayed({ onShowFloat?.invoke() }, 2500L)
+                    },
+                )
                 return
             }
             NuiToast.show(context, "无法启动已绑定的音乐 App（$pkg）", Toast.LENGTH_SHORT)
         }
         pickPreferredApp()
-    }
-
-    /** 返回 NUI：发 HOME intent 把已有的 home task（singleTask 的 MainActivity）带到前台，
-     *  走 onNewIntent（同 MapHost.goBackToNui 的成熟方案——显式 Intent 从外部 task 启动
-     *  可能重建实例，HOME intent 不会）。带 EXTRA_AUTO_BACK：只保持当前页，不触发翻页逻辑。 */
-    private fun backToNui() {
-        val back = Intent(Intent.ACTION_MAIN).apply {
-            addCategory(Intent.CATEGORY_HOME)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            // 必须限定到自己这个包：隐式 HOME 会落到系统默认桌面。debug/release 两个包
-            // 同时安装时，会把另一个 NUI 拉起来，两套实例各挂一个悬浮歌词窗（表现为两个歌词窗口）
-            setPackage(context.packageName)
-            putExtra(com.nui.launcher.map.MapHost.EXTRA_AUTO_BACK, true)
-        }
-        runCatching { context.startActivity(back) }
     }
 
     /** 清理回调，Activity 销毁时调用 */
@@ -1216,6 +1208,11 @@ class MusicHost(
     private var lyricFloatNext: KaraokeTextView? = null
     /** 最近一次排布用的"当前行|下一行"文本，用于避免每次 tick 重排字号 */
     private var lyricLineKey: String? = null
+    /** 已应用到悬浮窗的几何（位置/宽高），几何没变时避免每 100ms 调一次 WindowManager.updateViewLayout */
+    private var floatAppliedGeo: String? = null
+    /** 上一次同步给负一屏的歌词行，文本不变时不重复回调 */
+    private var lastMinusLyricCur: String? = null
+    private var lastMinusLyricNext: String? = null
     /** 两行歌词的纵向容器（按奇偶句交换上下顺序） */
     private var lyricColumn: LinearLayout? = null
     /** 当前演唱行是否在上行；偶数句在上（左上），奇数句在下（右下），形成从左到右、从上到下的推进 */
@@ -1349,9 +1346,21 @@ class MusicHost(
     }
 
     fun setFloatAreaVisible(v: Boolean) {
+        val was = desktopVisible
         desktopVisible = v
-        // 重新回到桌面时给一次重试机会：用户可能刚在设置里补授了悬浮窗权限
-        if (v) lyricFloatDenied = false
+        if (v) {
+            // 重新回到桌面时给一次重试机会：用户可能刚在设置里补授了悬浮窗权限
+            lyricFloatDenied = false
+            // 页面隐藏/Activity 退后台期间停掉歌词定时器；回来时恢复，避免后台实例每 100ms 空转
+            if (!lyricTickRunning) {
+                lyricTickRunning = true
+                handler.removeCallbacks(lyricTick)
+                handler.post(lyricTick)
+            }
+        } else if (was || lyricTickRunning) {
+            lyricTickRunning = false
+            handler.removeCallbacks(lyricTick)
+        }
         updateLyricFloat()
     }
 
@@ -1500,12 +1509,15 @@ class MusicHost(
         }
     }
 
-    private fun applyFloatLayout() {
+    private fun applyFloatLayout(force: Boolean = true) {
         val view = lyricFloatView ?: return
         val lp = view.layoutParams as? android.view.WindowManager.LayoutParams ?: return
+        val geo = "$floatX,$floatY,${floatW}x${floatH}"
+        if (!force && geo == floatAppliedGeo && lp.width == floatW && lp.height == floatH) return
         lp.x = floatX; lp.y = floatY; lp.width = floatW; lp.height = floatH
         layoutLyricLines(floatW, floatH)
         runCatching { wm.updateViewLayout(view, lp) }
+        floatAppliedGeo = geo
     }
 
     /**
@@ -1625,6 +1637,7 @@ class MusicHost(
         lyricColumn = null
         lyricLineKey = null
         floatNightApplied = null
+        floatAppliedGeo = null
         lyricFloatAttached = false
         // 悬浮歌词消失时重绘音乐栏，恢复内嵌歌词
         if (wasAttached && reRender) currentController?.let { renderPlaying(it) }
@@ -1703,29 +1716,42 @@ class MusicHost(
             // 悬浮歌词出现时重绘音乐栏，隐藏内嵌歌词
             currentController?.let { renderPlaying(it) }
         }
-        applyFloatLayout()
+        // 几何只在首次显示/尺寸变化时同步到 WindowManager；每 100ms 的进度刷新不再触发窗口 relayout
+        applyFloatLayout(force = false)
+        val curText: String
+        val nextText: String
         if (hasLyric) {
             val idx = lyricHighlight.coerceAtLeast(0)
             // 歌词可能在上面 createLyricFloat 触发的 renderPlaying 递归里被切歌清空，
             // 这里必须再取一次，取不到就跳过本轮（下一轮 tick 会重建）
             val cur = lyrics.getOrNull(idx) ?: return
-            karaokeView?.text = cur.second
-            lyricFloatNext?.text = lyrics.getOrNull(idx + 1)?.second ?: ""
+            curText = cur.second
+            nextText = lyrics.getOrNull(idx + 1)?.second ?: ""
+            if (karaokeView?.text?.toString() != curText) karaokeView?.text = curText
+            if (lyricFloatNext?.text?.toString() != nextText) lyricFloatNext?.text = nextText
             updateKaraokeProgress()
         } else {
             // 无歌词：主行固定提示，副行放一句原因总结（网络失败 / 没有 metadata / App 没给歌词等）
-            karaokeView?.text = "暂无歌词"
-            karaokeView?.progress = 0f
-            lyricFloatNext?.text = lyricReason
+            curText = "暂无歌词"
+            nextText = lyricReason
+            if (karaokeView?.text?.toString() != curText) karaokeView?.text = curText
+            if (karaokeView?.progress != 0f) karaokeView?.progress = 0f
+            if (lyricFloatNext?.text?.toString() != nextText) lyricFloatNext?.text = nextText
         }
-        // 换行/切歌后两行文本变了，重新按实际文本决定"两行同样式"还是"单行+小字副行"
-        val lineKey = lyricHighlight.coerceAtLeast(0).toString() + "\u0000" +
-            (karaokeView?.text?.toString().orEmpty()) + "\u0000" +
-            (lyricFloatNext?.text?.toString().orEmpty())
+        // 换行/切歌/原因变化才重新排版；进度更新只走 KaraokeTextView.progress 局部重绘
+        val lineKey = lyricHighlight.coerceAtLeast(0).toString() + "\u0000" + curText + "\u0000" + nextText
         if (lineKey != lyricLineKey) {
             lyricLineKey = lineKey
             layoutLyricLines(floatW, floatH)
         }
+    }
+
+    /** 负一屏歌词回调去重：歌词行没变时不重复通知（避免上层无意义刷新） */
+    private fun emitMinusLyric(cur: String, next: String) {
+        if (cur == lastMinusLyricCur && next == lastMinusLyricNext) return
+        lastMinusLyricCur = cur
+        lastMinusLyricNext = next
+        onMinusLyric?.invoke(cur, next)
     }
 
     /** 卡拉OK扫光：按播放进度更新当前行已唱比例 */
@@ -1939,7 +1965,7 @@ class MusicHost(
         // 外观（昼夜）可能在运行中切换：每轮刷新时同步一次悬浮歌词配色，变化时才重绘
         applyFloatColors()
         if (lyrics.isEmpty()) {
-            onMinusLyric?.invoke("", "")
+            emitMinusLyric("", "")
             // 没有歌词也走一次浮窗刷新：开关打开时显示"暂无歌词 + 原因"，关闭时内部会隐藏
             updateLyricFloat()
             return
@@ -1964,7 +1990,7 @@ class MusicHost(
         updateLyricFloat()
         // 同步负一屏横条歌词（当前行 + 下一行）
         val i = lyricHighlight.coerceAtLeast(0)
-        onMinusLyric?.invoke(
+        emitMinusLyric(
             lyrics.getOrNull(i)?.second ?: "",
             lyrics.getOrNull(i + 1)?.second ?: "",
         )
@@ -2126,15 +2152,22 @@ class MusicHost(
 /** 卡拉OK歌词行：未唱保持原灰白，已唱扫光夜间金色 / 白天宝蓝 */
 class KaraokeTextView(context: Context) : androidx.appcompat.widget.AppCompatTextView(context) {
     var progress = 0f
-        set(v) { field = v.coerceIn(0f, 1f); invalidate() }
+        set(v) {
+            val c = v.coerceIn(0f, 1f)
+            if (field != c) { field = c; invalidate() }
+        }
     /** 仅控制已唱扫光色：true 金色，false 宝蓝；未唱文字昼夜一致 */
     var night = true
-        set(v) { if (field != v) { field = v; invalidate() } }
+        set(v) { if (field != v) { field = v; sungShaderKey = null; invalidate() } }
     /** 文本左端起点（px）；NaN = 水平居中。用于两行歌词的"阶梯错开" */
     var startAt = Float.NaN
-        set(v) { field = v; invalidate() }
+        set(v) { if (field != v && !(field.isNaN() && v.isNaN())) { field = v; sungShaderKey = null; invalidate() } }
     private val basePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
     private val sungPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+    /** 复用扫光渐变/省略号测量对象，避免每帧（10Hz）分配对象触发 GC */
+    private var sungShader: android.graphics.LinearGradient? = null
+    private var sungShaderKey: String? = null
+    private val ellipsizePaint = android.text.TextPaint(basePaint)
     /** 白天用的文字描边（白字 + 蓝色描边，参考车机字幕风格） */
     private val strokePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
         style = android.graphics.Paint.Style.STROKE
@@ -2155,9 +2188,9 @@ class KaraokeTextView(context: Context) : androidx.appcompat.widget.AppCompatTex
                 basePaint.textSize = shrunk; sungPaint.textSize = shrunk
                 tw = basePaint.measureText(text)
             } else {
-                val tp = android.text.TextPaint(basePaint)
+                ellipsizePaint.set(basePaint)
                 text = android.text.TextUtils.ellipsize(
-                    text, tp, maxW, android.text.TextUtils.TruncateAt.END).toString()
+                    text, ellipsizePaint, maxW, android.text.TextUtils.TruncateAt.END).toString()
                 tw = basePaint.measureText(text)
             }
         }
@@ -2187,9 +2220,14 @@ class KaraokeTextView(context: Context) : androidx.appcompat.widget.AppCompatTex
                 canvas.clipRect(0f, 0f, sungW, height.toFloat())
                 strokePaint.color = 0xFFFFFFFF.toInt()
                 canvas.drawText(text, x, y, strokePaint)
-                val colors = intArrayOf(0xFF2B5CFF.toInt(), 0xFF007FFF.toInt(), 0xFF00A8FF.toInt())
-                sungPaint.shader = android.graphics.LinearGradient(
-                    x, 0f, x + tw, 0f, colors, null, android.graphics.Shader.TileMode.CLAMP)
+                val sk = "d:$x,$tw,${basePaint.textSize}"
+                if (sk != sungShaderKey) {
+                    val colors = intArrayOf(0xFF2B5CFF.toInt(), 0xFF007FFF.toInt(), 0xFF00A8FF.toInt())
+                    sungShader = android.graphics.LinearGradient(
+                        x, 0f, x + tw, 0f, colors, null, android.graphics.Shader.TileMode.CLAMP)
+                    sungShaderKey = sk
+                }
+                sungPaint.shader = sungShader
                 canvas.drawText(text, x, y, sungPaint)
                 canvas.restore()
             }
@@ -2200,9 +2238,14 @@ class KaraokeTextView(context: Context) : androidx.appcompat.widget.AppCompatTex
             if (progress > 0f) {
                 canvas.save()
                 canvas.clipRect(0f, 0f, x + tw * progress, height.toFloat())
-                val colors = intArrayOf(0xFFFFC400.toInt(), 0xFFFFF59D.toInt(), 0xFFFFAB00.toInt())
-                sungPaint.shader = android.graphics.LinearGradient(
-                    x, 0f, x + tw, 0f, colors, null, android.graphics.Shader.TileMode.CLAMP)
+                val sk = "n:$x,$tw,${basePaint.textSize}"
+                if (sk != sungShaderKey) {
+                    val colors = intArrayOf(0xFFFFC400.toInt(), 0xFFFFF59D.toInt(), 0xFFFFAB00.toInt())
+                    sungShader = android.graphics.LinearGradient(
+                        x, 0f, x + tw, 0f, colors, null, android.graphics.Shader.TileMode.CLAMP)
+                    sungShaderKey = sk
+                }
+                sungPaint.shader = sungShader
                 canvas.drawText(text, x, y, sungPaint)
                 canvas.restore()
             }

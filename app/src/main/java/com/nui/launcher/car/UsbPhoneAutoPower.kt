@@ -46,6 +46,10 @@ object UsbPhoneAutoPower {
     @Volatile private var candidateAt = 0L
     @Volatile private var lastAttemptAt = 0L
     @Volatile private var lastSnapshot: String? = null
+    /** 上一次真正读取 USB 属性的时间/快照：空闲且无 USB 事件时不再每秒 fork getprop */
+    @Volatile private var lastPropPollAt = 0L
+    @Volatile private var lastProps: Map<String, String> = emptyMap()
+    @Volatile private var udcSysfsPresent: Boolean? = null
     @Volatile private var lastAttachDevice: UsbDevice? = null
     @Volatile private var lastAttachAt = 0L
     @Volatile private var baselineInitialized = false
@@ -180,16 +184,30 @@ object UsbPhoneAutoPower {
                 return
             }
             if (running) return
-            val props = readProps()
-            val cfg = props["sys.usb.config"].orEmpty()
-            val state = props["sys.usb.state"].orEmpty()
-            val mode = props["vendor.usb.mode"].orEmpty()
-            val connected = props["vendor.usb.connected"].orEmpty()
+            val now = SystemClock.elapsedRealtime()
             val udc = udcState()
+            val gadgetFromUdc = udc.contains("configured", true) || udc.contains("addressed", true)
             val hostPhone = findPhoneDevice(ctx)
             val recentAttach = lastAttachDevice?.takeIf {
-                SystemClock.elapsedRealtime() - lastAttachAt <= ATTACH_HINT_TTL_MS && isPhoneLike(it)
+                now - lastAttachAt <= ATTACH_HINT_TTL_MS && isPhoneLike(it)
             }
+            // 只有以下情况才读系统属性（反射失败时会 fork getprop，很贵）：
+            // 首次初始化、USB 有物理接入迹象/刚收到 attach 广播、或低频心跳兜底。
+            val heartbeat = if (udcSysfsPresent == true) 8_000L else 2_500L
+            val needProps = !baselineInitialized || hostPhone != null || recentAttach != null ||
+                gadgetFromUdc || now - lastPropPollAt >= heartbeat
+            val props = if (needProps) {
+                lastPropPollAt = now
+                readProps().also { lastProps = it }
+            } else {
+                lastProps
+            }
+            // 有 UDC sysfs 时以文件状态为准：拔出后不等下一次属性心跳，立即视为断开
+            val trustProps = needProps || udcSysfsPresent != true
+            val cfg = if (trustProps) props["sys.usb.config"].orEmpty() else ""
+            val state = if (trustProps) props["sys.usb.state"].orEmpty() else ""
+            val mode = if (trustProps) props["vendor.usb.mode"].orEmpty() else ""
+            val connected = if (trustProps) props["vendor.usb.connected"].orEmpty() else ""
             val phone = hostPhone ?: recentAttach
             val phoneDesc = phone?.let { describe(it) }
 
@@ -227,7 +245,6 @@ object UsbPhoneAutoPower {
                 return
             }
 
-            val now = SystemClock.elapsedRealtime()
             if (candidateAt == 0L) {
                 candidateAt = now
                 Log.i(TAG, "已检测到 carplay_connect，等待 ${CARPLAY_SETTLE_MS}ms 后执行断电")
@@ -400,6 +417,7 @@ object UsbPhoneAutoPower {
     private fun udcState(): String {
         return try {
             val dirs = File("/sys/class/udc").listFiles() ?: return ""
+            udcSysfsPresent = dirs.isNotEmpty()
             dirs.joinToString(",") { d ->
                 val state = runCatching { File(d, "state").readText().trim() }.getOrDefault("?")
                 "${d.name}:$state"

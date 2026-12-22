@@ -31,9 +31,17 @@ object KeyMapConfig {
 
     fun actionName(action: String): String = ACTIONS[action] ?: action
 
+    /** 新安装默认映射：方向盘下一首/上一首按键 */
+    private val DEFAULT_RECORDS = listOf(
+        KeyMapRecord(275, ACTION_MUSIC_NEXT),
+        KeyMapRecord(274, ACTION_MUSIC_PREV),
+    )
+
     fun load(ctx: Context): List<KeyMapRecord> {
+        // 首次安装（从未保存过映射）返回默认方向盘下一首/上一首；
+        // 用户保存过（包括清空为空数组）则以持久化结果为准，避免删掉的默认映射又复活。
         val raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null)
-            ?: return emptyList()
+            ?: return DEFAULT_RECORDS
         return runCatching {
             val arr = JSONArray(raw)
             (0 until arr.length()).map { i ->

@@ -491,6 +491,7 @@ class WeatherActivity : AppCompatActivity() {
         super.onResume()
         weatherFetcher.start()
         handler.post(clockRunnable)
+        if (::surface.isInitialized) surface.resumeAnimation()
     }
 
     override fun onPause() {

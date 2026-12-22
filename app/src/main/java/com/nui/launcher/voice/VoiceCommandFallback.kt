@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.widget.Toast
+import com.nui.launcher.AutoReturn
 import com.nui.launcher.NuiToast
 import com.nui.launcher.nav.AmapKeywordNav
 import com.nui.launcher.nav.NavHost
@@ -178,10 +179,12 @@ object VoiceCommandFallback {
             if (withCategory) addCategory(Intent.CATEGORY_DEFAULT)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
+        AutoReturn.onUserLaunchedExternal()
         return runCatching { ctx.startActivity(i) }.isSuccess
     }
 
     private fun launchPackage(ctx: Context, pkg: String) {
+        AutoReturn.onUserLaunchedExternal()
         if (pkg == APP_AMAP) {
             val fill = Intent().apply {
                 component = ComponentName(pkg, "com.autonavi.auto.remote.fill.UsbFillActivity")
@@ -195,16 +198,8 @@ object VoiceCommandFallback {
         runCatching { ctx.startActivity(i) }
     }
 
-    /** 用 HOME intent 把 NUI 带回桌面页（同 NavHost.returnToNui），并强制切 page0 */
+    /** 用 HOME intent 把 NUI 带回桌面页，并强制切 page0；由 AutoReturn 守护重试 */
     private fun returnToDesktop(ctx: Context, delayMs: Long) {
-        handler.postDelayed({
-            val back = Intent(Intent.ACTION_MAIN).apply {
-                addCategory(Intent.CATEGORY_HOME)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                setPackage(ctx.packageName)
-                putExtra(com.nui.launcher.nav.NavHost.EXTRA_BACK_DESKTOP, true)
-            }
-            runCatching { ctx.startActivity(back) }
-        }, delayMs)
+        AutoReturn.schedule(ctx, delayMs, forceDesktop = true)
     }
 }

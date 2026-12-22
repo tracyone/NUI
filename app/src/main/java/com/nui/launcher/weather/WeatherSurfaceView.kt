@@ -31,11 +31,21 @@ class WeatherSurfaceView(context: Context) : View(context) {
             if (field != value) {
                 field = value
                 buildParticles()
+                updateAnimationState()
+                invalidate()
             }
         }
 
     /** 是否白天（决定晴空/星空等配色） */
     var isDay: Boolean = true
+        set(value) {
+            if (field != value) {
+                field = value
+                buildParticles()
+                updateAnimationState()
+                invalidate()
+            }
+        }
 
     /** 透明模式：不绘制天空渐变背景，只画粒子动画（用于叠加在桌面/壁纸之上） */
     var transparent: Boolean = false
@@ -52,6 +62,12 @@ class WeatherSurfaceView(context: Context) : View(context) {
     private var flashTimer = 0f
     private var nextFlashIn = 2f
     private var lastFrame = 0L
+    /** 是否真的需要持续重绘：无运动粒子（如白天晴）或不可见时不空转 60fps */
+    private var animating = false
+    /** 桌面透明叠加层降为约 30fps，全屏天气页保持 60fps */
+    private var transparentFrameMs = 32L
+    private var skyShader: LinearGradient? = null
+    private var skyShaderKey: String? = null
 
     private val skyPaint = Paint()
     private val dropPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -73,7 +89,47 @@ class WeatherSurfaceView(context: Context) : View(context) {
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
+        skyShader = null
         buildParticles()
+        updateAnimationState()
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        updateAnimationState()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        updateAnimationState()
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        updateAnimationState()
+    }
+
+    override fun onDetachedFromWindow() {
+        animating = false
+        super.onDetachedFromWindow()
+    }
+
+    private fun hasMotion(): Boolean =
+        stars.isNotEmpty() || clouds.isNotEmpty() || fogBands.isNotEmpty() ||
+            drops.isNotEmpty() || flakes.isNotEmpty()
+
+    /** 仅在"可见 + 有运动粒子"时驱动帧循环；比如白天晴只有静态太阳，不需要任何重绘 */
+    private fun updateAnimationState() {
+        val should = isAttachedToWindow && isShown && windowVisibility == VISIBLE && hasMotion()
+        if (should) {
+            if (!animating) {
+                animating = true
+                lastFrame = 0L
+                postInvalidateOnAnimation()
+            }
+        } else {
+            animating = false
+        }
     }
 
     private fun densityScale(): Float {
@@ -189,7 +245,12 @@ class WeatherSurfaceView(context: Context) : View(context) {
         drawSnow(canvas, dt)
         drawLightning(canvas, dt)
 
-        postInvalidateOnAnimation()
+        if (animating && hasMotion()) {
+            if (transparent) postInvalidateDelayed(transparentFrameMs)
+            else postInvalidateOnAnimation()
+        } else {
+            animating = false
+        }
     }
 
     private fun skyGradient(): IntArray {
@@ -217,8 +278,13 @@ class WeatherSurfaceView(context: Context) : View(context) {
 
     private fun drawSky(canvas: Canvas, w: Float, h: Float) {
         if (transparent) return // 透明模式：透出底层壁纸/背景
-        val g = skyGradient()
-        skyPaint.shader = LinearGradient(0f, 0f, 0f, h, g[0], g[1], Shader.TileMode.CLAMP)
+        val key = "$effect,$isDay,$w,$h"
+        if (key != skyShaderKey || skyShader == null) {
+            val g = skyGradient()
+            skyShader = LinearGradient(0f, 0f, 0f, h, g[0], g[1], Shader.TileMode.CLAMP)
+            skyShaderKey = key
+        }
+        skyPaint.shader = skyShader
         canvas.drawRect(0f, 0f, w, h, skyPaint)
     }
 
@@ -339,10 +405,16 @@ class WeatherSurfaceView(context: Context) : View(context) {
         }
     }
 
-    /** 暂停动画（不可见时节省 CPU） */
+    /** 暂停动画（不可见时真正停掉帧循环；重新可见/切回时由可见性回调自动恢复） */
     fun pauseAnimation() {
+        animating = false
         lastFrame = 0L
-        postInvalidateOnAnimation()
+    }
+
+    /** 页面回到前台时恢复动画（无运动粒子时仍保持静止） */
+    fun resumeAnimation() {
+        updateAnimationState()
+        invalidate()
     }
 
     companion object {

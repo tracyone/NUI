@@ -2599,8 +2599,18 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** 是否是启动到别的 App（显式组件或 setPackage 指向别的包；隐式 intent 视为外部） */
+    private fun isExternalLaunchIntent(intent: Intent?): Boolean {
+        if (intent == null) return false
+        return intent.component?.packageName != packageName && intent.`package` != packageName
+    }
+
+    private fun externalTargetPackage(intent: Intent?): String? =
+        intent?.component?.packageName ?: intent?.`package`
+
     override fun startActivity(intent: Intent?, options: android.os.Bundle?) {
-        val launchingExternal = intent?.component?.packageName?.let { it != packageName } == true
+        val launchingExternal = isExternalLaunchIntent(intent)
+        if (launchingExternal) AutoReturn.onUserLaunchedExternal()
         lastExternalLaunchAt = android.os.SystemClock.elapsedRealtime()
         if (launchingExternal && ::cornerMaskLayer.isInitialized) cornerMaskLayer.detach()
         super.startActivity(intent, options)
@@ -2609,16 +2619,17 @@ class MainActivity : AppCompatActivity() {
     override fun startActivity(intent: Intent?) {
         // 启动别的 App 时，在真正 startActivity 之前就摘掉圆角遮罩：
         // onPause 要等系统调度，启动动画的头几帧会把四角壁纸块带到对方界面上。
-        val launchingExternal = intent?.component?.packageName?.let { it != packageName } == true
+        val launchingExternal = isExternalLaunchIntent(intent)
+        if (launchingExternal) AutoReturn.onUserLaunchedExternal()
         lastExternalLaunchAt = android.os.SystemClock.elapsedRealtime()
         if (launchingExternal && ::cornerMaskLayer.isInitialized) cornerMaskLayer.detach()
         super.startActivity(intent)
         // 启动的不是自己（外部 app），记录标志位和当前 page，按 home 回来时恢复
-        if (intent?.component?.packageName != packageName) {
+        if (launchingExternal) {
             launchedExternalApp = true
             pageBeforeLaunch = binding.viewPager.currentItem
-            intent?.component?.packageName?.let { RecentApps.noteLaunch(this, it) }
-            android.util.Log.d("NUI.Main", "startActivity external: ${intent?.component?.packageName} page=$pageBeforeLaunch")
+            externalTargetPackage(intent)?.let { RecentApps.noteLaunch(this, it) }
+            android.util.Log.d("NUI.Main", "startActivity external: ${externalTargetPackage(intent)} page=$pageBeforeLaunch")
         }
     }
 
@@ -2699,6 +2710,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        AutoReturn.onHostResumed()
         android.util.Log.d("NUI.Main", "onResume page=${binding.viewPager.currentItem} launchedExternal=$launchedExternalApp")
         maskHandler.removeCallbacks(cornerMaskWatchdog)
         maskHandler.postDelayed(cornerMaskWatchdog, 700L)
@@ -2812,6 +2824,7 @@ class MainActivity : AppCompatActivity() {
         // 注意：这里不能停语音。退后台常由"一键导航"等操作引起，此时导航播报正在说，
         // 停掉会掐断播报，进而让"播报期间暂停音乐"提前恢复（音乐刚暂停就跳回来）。
         // 天气播报由 WeatherActivity 自己在页面关闭时停止；进程结束时 onDestroy 兜底 shutdown。
+        AutoReturn.onHostPaused(launchedExternalApp)
         if (::mapHost.isInitialized) {
             mapHost.onPause()
             mapHost.cancelPendingShow()
@@ -3525,16 +3538,18 @@ class MainActivity : AppCompatActivity() {
      *  旧引用失效，须在 bindDesktop 每次重建时重新绑定 */
     private fun bindNavFavoriteClick() {
         desktopBtnNavFavorite?.setOnClickListener {
-            try {
-                val intent = android.content.Intent(
-                    android.content.Intent.ACTION_VIEW,
-                    android.net.Uri.parse("androidauto://openFavorite?sourceApplication=nui")
-                )
-                intent.setPackage("com.autonavi.amapauto")
-                startActivity(intent)
-            } catch (e: Exception) {
-                NuiToast.show(this, "未找到高德地图", android.widget.Toast.LENGTH_SHORT)
-            }
+            val intent = android.content.Intent(
+                android.content.Intent.ACTION_VIEW,
+                android.net.Uri.parse("androidauto://openFavorite?sourceApplication=nui")
+            ).apply { setPackage("com.autonavi.amapauto") }
+            runCatching { startActivity(intent) }
+                .onSuccess {
+                    // 打开收藏夹后自动回桌面（带防高德冷启动抢回的重试守护）
+                    AutoReturn.schedule(this, 4000L, forceDesktop = true)
+                }
+                .onFailure {
+                    NuiToast.show(this, "未找到高德地图", android.widget.Toast.LENGTH_SHORT)
+                }
         }
     }
 
@@ -3584,6 +3599,10 @@ class MainActivity : AppCompatActivity() {
         }
         // 负一屏横条歌词：当前行（下一行并入）
         musicHost.start()
+        // 初始页面可能早于 setupMusic：补一次歌词层可见状态，确保启动即开始歌词刷新/悬浮歌词
+        musicHost.setFloatAreaVisible(
+            binding.viewPager.currentItem == 0 || binding.viewPager.currentItem == 1
+        )
         // 桌面启动后按配置自动启动绑定音乐并返回桌面（静态标记去重，Activity 重建不重复）
         musicHost.autoLaunchIfEnabled()
     }

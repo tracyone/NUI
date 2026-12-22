@@ -1,5 +1,6 @@
 package com.nui.launcher.map
 
+import com.nui.launcher.AutoReturn
 import com.nui.launcher.NuiToast
 
 import android.content.Context
@@ -8,6 +9,8 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
@@ -52,9 +55,12 @@ class MapHost(
     /** 自动启动外部地图（高德）并首次返回桌面完成后回调（用于延迟天气首次播报等） */
     var onAutoReturnDone: (() -> Unit)? = null
 ) {
-    /** 是否处于"自动启动外部地图并等待首次返回"流程中（高德正在前台） */
+    /** 是否处于"自动启动外部地图并等待首次返回"流程中 */
     val isAutoReturnPending: Boolean get() = autoReturnPending
     private var autoReturnPending = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var autoLaunchTask: Runnable? = null
+    private var autoReturnToken: Int? = null
     private var mapView: MapView? = null
     private var current: MapSource? = null
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -385,94 +391,99 @@ class MapHost(
 
     /** 按配置的启动延迟启动外部地图（桌面启动后第 N 秒），随后按返回延迟回桌面 */
     private fun scheduleLaunchAndReturnHome() {
+        // 防止重复调用留下两组定时任务（如切换地图源触发）
+        clearAutoLaunch()
+        autoReturnToken?.let { AutoReturn.cancel(it) }
+        autoReturnToken = null
+        pendingReturnShow = false
         autoReturnPending = true
         val launchDelayMs = UiTheme.mapLaunchDelaySec(context) * 1000L
         val task = Runnable { launchAndReturnHome() }
-        if (launchDelayMs > 0) container.postDelayed(task, launchDelayMs) else task.run()
+        autoLaunchTask = task
+        if (launchDelayMs > 0) mainHandler.postDelayed(task, launchDelayMs) else task.run()
     }
 
     /**
      * 启动外部地图应用，延迟 [delayMs] 毫秒后返回桌面（HOME）。
      * 默认 delayMs = 返回时刻 - 启动时刻（如第10秒启动、第15秒回桌面，则等5秒）。
-     * 回桌面后再恢复浮窗（高德浮窗需地图进程在运行才生效）。
-     * 内置 OSM 无需启动外部应用，直接返回。
+     * 自动返回由 [AutoReturn] 负责：NUI 未真正回到前台会持续重试，外部地图冷启动晚于首次 HOME 也能拉回。
      * @return 是否成功发起启动
      */
     fun launchAndReturnHome(
         delayMs: Long = (UiTheme.mapReturnDelaySec(context) - UiTheme.mapLaunchDelaySec(context))
             .coerceAtLeast(1) * 1000L
     ): Boolean {
-        val src = current ?: return false
-        if (src.type == MapSource.Type.EMBEDDED_OSM) return false
-        val launch = src.launchIntent ?: return false
+        val src = current
+        if (src == null || src.type == MapSource.Type.EMBEDDED_OSM) {
+            finishAutoWithoutReturn()
+            return false
+        }
+        val launch = src.launchIntent
+        if (launch == null) {
+            finishAutoWithoutReturn()
+            return false
+        }
         val started = runCatching { context.startActivity(launch) }.isSuccess
         if (!started) {
             Log.e(TAG, "launch external map failed: ${src.packageName}")
-            // 启动失败：不再等待返回，结束"自动返回中"流程，避免天气首次播报被永久暂存
-            if (autoReturnPending) {
-                autoReturnPending = false
-                onAutoReturnDone?.invoke()
-            }
+            finishAutoWithoutReturn()
             return false
         }
-        // 高德启动耗时不定：慢设备（如 32 位模拟器）上地图绘制完成可能晚于返回时刻，
-        // 其绘制/初始化完成后会抢回前台。故首次返回后若被抢回，再补发一次夺回桌面。
-        val back1 = Runnable { goBackToNui(src, restoreFloat = true) }
-        val back2 = Runnable { goBackToNui(src, restoreFloat = false) }
-        autoBackTasks = listOf(back1, back2)
-        container.postDelayed(back1, delayMs)
-        container.postDelayed(back2, delayMs + 2500L)
+        autoReturnPending = true
+        val isFloat = src.type == MapSource.Type.EXTERNAL_FLOAT
+        pendingReturnShow = isFloat
+        var scheduledToken = 0
+        scheduledToken = AutoReturn.schedule(
+            context = context,
+            delayMs = delayMs,
+            forceDesktop = false,
+            onDone = {
+                if (autoReturnToken != scheduledToken) return@schedule
+                autoReturnToken = null
+                autoReturnPending = false
+                if (pendingReturnShow && AutoReturn.isHostResumed()) {
+                    // 首次回到 NUI 后恢复浮窗：等地图进程从后台稳定下来再 force 重建一次，
+                    // 此时 onResume 的 resumeFloat 会被 pendingReturnShow 跳过，避免连发两次闪窗。
+                    mainHandler.postDelayed({
+                        pendingReturnShow = false
+                        showFloat(force = true)
+                    }, 500L)
+                } else {
+                    pendingReturnShow = false
+                }
+                onAutoReturnDone?.invoke()
+            },
+        )
+        autoReturnToken = scheduledToken
         return true
     }
 
-    /** 自动启动地图的"回桌面"定时任务（语音指令要打开别的应用/导航时先取消，避免把应用顶掉） */
-    private var autoBackTasks: List<Runnable> = emptyList()
+    private fun clearAutoLaunch() {
+        autoLaunchTask?.let { mainHandler.removeCallbacks(it) }
+        autoLaunchTask = null
+    }
+
+    /** 启动失败/无需启动：结束自动返回流程并通知等待方 */
+    private fun finishAutoWithoutReturn() {
+        clearAutoLaunch()
+        autoReturnToken?.let { AutoReturn.cancel(it) }
+        autoReturnToken = null
+        pendingReturnShow = false
+        autoReturnPending = false
+        onAutoReturnDone?.invoke()
+    }
 
     /** 取消尚未执行的"自动返回桌面"（不影响已经发出的那一次） */
     fun cancelAutoReturnHome() {
-        if (autoBackTasks.isEmpty() && !autoReturnPending) return
-        autoBackTasks.forEach { container.removeCallbacks(it) }
-        autoBackTasks = emptyList()
-        if (autoReturnPending) {
-            autoReturnPending = false
-            onAutoReturnDone?.invoke()
+        val hadPending = autoReturnPending || autoLaunchTask != null || autoReturnToken != null
+        clearAutoLaunch()
+        autoReturnToken?.let { AutoReturn.cancel(it) }
+        autoReturnToken = null
+        pendingReturnShow = false
+        autoReturnPending = false
+        if (hadPending) {
             Log.d(TAG, "cancelAutoReturnHome")
-        }
-    }
-
-    /** 回桌面：发 HOME intent 把已有的 home task（singleTask 的 MainActivity）带到前台，走 onNewIntent。
-     *  不能用显式 Intent(context, MainActivity::class) + NEW_TASK——从高德等外部 task 启动时，
-     *  系统在 standard task 重建新实例（singleTask 只在同 affinity task 内复用），反复自动返回会
-     *  堆积僵尸实例；这些不可见实例仍注册广播、初始化天气/语音，还会抢先写状态导致可见桌面外观不跟随。
-     *  Intent 带 [EXTRA_AUTO_BACK] 标记，让 MainActivity.onNewIntent 识别为"地图自动返回"，
-     *  只保持当前 page，不触发桌面内 HOME 的 page0/page1 切换逻辑。 */
-    private fun goBackToNui(src: MapSource, restoreFloat: Boolean) {
-        Log.d(TAG, "goBackToNui restoreFloat=$restoreFloat")
-        val back = Intent(Intent.ACTION_MAIN).apply {
-            addCategory(Intent.CATEGORY_HOME)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            // 限定到本包：隐式 HOME 会落到系统默认桌面，debug/release 共存时会拉起另一套 NUI，
-            // 造成两个进程各挂一个悬浮窗（歌词窗、音乐浮窗重复出现）
-            setPackage(context.packageName)
-            putExtra(EXTRA_AUTO_BACK, true)
-        }
-        runCatching { context.startActivity(back) }
-        // 首次回 NUI：自动启动流程完成，通知外部（用于延迟天气首次播报等）
-        if (restoreFloat) {
-            if (autoReturnPending) {
-                autoReturnPending = false
-                onAutoReturnDone?.invoke()
-            }
-            // 回 NUI 后再恢复浮窗：等地图进程从后台稳定下来再发一次 showmap（force 跳过去重，
-            // 因为高德可能已自行 hideMap，必须重建）；此时 onResume 的 resumeFloat 会被跳过，
-            // 避免"立即创建 → 500ms 后再定位"的两次窗口操作造成闪窗。
-            if (src.type == MapSource.Type.EXTERNAL_FLOAT) {
-                pendingReturnShow = true
-                container.postDelayed({
-                    pendingReturnShow = false
-                    showFloat(force = true)
-                }, 500L)
-            }
+            onAutoReturnDone?.invoke()
         }
     }
 
@@ -745,6 +756,11 @@ class MapHost(
 
     fun onDestroy() {
         Log.d(TAG, "onDestroy")
+        clearAutoLaunch()
+        autoReturnToken?.let { AutoReturn.cancel(it) }
+        autoReturnToken = null
+        pendingReturnShow = false
+        autoReturnPending = false
         cancelQueuedShow()
         removeCornerMask()
         destroyMap()

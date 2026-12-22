@@ -93,6 +93,8 @@ object VoiceAppLauncher {
                 }
                 if (intent == null) intent = Intent(Intent.ACTION_MAIN).setPackage(pkg)
                 intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                // 用户主动用语音打开 App：取消之前自动返回流程的守护，避免把用户强行拉回桌面
+                com.nui.launcher.AutoReturn.onUserLaunchedExternal()
                 runCatching { app.startActivity(intent) }
                     .onSuccess {
                         Log.i(TAG, "打开应用成功: $pkg")

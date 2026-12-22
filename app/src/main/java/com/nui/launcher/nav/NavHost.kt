@@ -1,5 +1,6 @@
 package com.nui.launcher.nav
 
+import com.nui.launcher.AutoReturn
 import com.nui.launcher.NuiToast
 
 import android.app.AlertDialog
@@ -256,21 +257,18 @@ class NavHost(
 
     /** 发起导航后延迟返回 NUI，并恢复高德浮窗（用户可在悬浮窗看到导航画面）。
      *  带 [EXTRA_BACK_DESKTOP] 标记：无论从哪页发起（如负一屏），返回后强制切到桌面页——
-     *  导航卡/悬浮地图都在桌面页，停在负一屏看不到导航状态。 */
+     *  导航卡/悬浮地图都在桌面页，停在负一屏看不到导航状态。
+     *  自动返回交给 [AutoReturn] 守护：高德冷启动晚于首次 HOME 时会持续重试拉回。 */
     private fun returnToNui(delayMs: Long) {
-        handler.postDelayed({
-            // 用 HOME intent 把已有 home task 带到前台（同 MapHost.goBackToNui）：
-            // 显式 Intent(context, MainActivity) + NEW_TASK 从外部 task 启动会重建实例。
-            val back = Intent(Intent.ACTION_MAIN).apply {
-                addCategory(Intent.CATEGORY_HOME)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                setPackage(context.packageName)   // 限定本包，避免拉起系统桌面/另一套 NUI
-                putExtra(EXTRA_BACK_DESKTOP, true)
-            }
-            runCatching { context.startActivity(back) }
-            // 回 NUI 后恢复浮窗，高德在后台继续导航
-            handler.postDelayed({ onShowFloat?.invoke() }, 500L)
-        }, delayMs)
+        AutoReturn.schedule(
+            context = context,
+            delayMs = delayMs,
+            forceDesktop = true,
+            onDone = {
+                // 回 NUI 后恢复浮窗，高德在后台继续导航
+                handler.postDelayed({ onShowFloat?.invoke() }, 500L)
+            },
+        )
     }
 
     /** 坐标导航：高德首选 10007 广播（真机验证成功），URI 方式在车机版上无效仅作兜底。百度用 URI。 */
@@ -310,7 +308,11 @@ class NavHost(
                 val naviIntent = Intent(Intent.ACTION_VIEW, Uri.parse(naviUri))
                     .setPackage(APP_AMAP)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                if (runCatching { context.startActivity(naviIntent) }.isSuccess) return@postDelayed
+                if (runCatching { context.startActivity(naviIntent) }.isSuccess) {
+                    NuiToast.show(context, "导航至${t.label}", Toast.LENGTH_SHORT)
+                    returnToNui(5000L)
+                    return@postDelayed
+                }
 
                 // 兜底②：androidauto://route URI
                 val routeUri = "androidauto://route?sourceApplication=NUI" +
@@ -318,7 +320,11 @@ class NavHost(
                 val routeIntent = Intent(Intent.ACTION_VIEW, Uri.parse(routeUri))
                     .setPackage(APP_AMAP)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                if (runCatching { context.startActivity(routeIntent) }.isSuccess) return@postDelayed
+                if (runCatching { context.startActivity(routeIntent) }.isSuccess) {
+                    NuiToast.show(context, "导航至${t.label}", Toast.LENGTH_SHORT)
+                    returnToNui(5000L)
+                    return@postDelayed
+                }
 
                 // 兜底③：rootmap 打开主图
                 val mapUri = "androidauto://rootmap?sourceApplication=NUI"
