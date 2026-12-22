@@ -76,6 +76,19 @@ class MainActivity : AppCompatActivity() {
     /** 当前打开的桌面设置面板（选壁纸返回后刷新状态） */
     private var settingsDialog: com.nui.launcher.settings.SettingsDialog? = null
 
+    /** CarPlay 自动开关电前：暂停 NUI 音乐/视频、停止高德导航、收起悬浮地图 */
+    private val carPlayBeforeCycleAction: () -> Unit = {
+        if (!isDestroyed && !isFinishing) {
+            if (::videoHost.isInitialized) videoHost.pauseForCarPlay()
+            if (::musicHost.isInitialized) musicHost.pauseForCarPlay()
+            com.nui.launcher.nav.NavHost.stopNavigation(this, showToast = false)
+            if (::mapHost.isInitialized) {
+                mapHost.closeFloat()
+                mapHost.setDividerVisible(false)
+            }
+        }
+    }
+
     /**
      * 语音助手唤醒/结束：唤醒时把高德悬浮地图（含分割条、圆角遮罩）收起来，
      * 否则语音界面会被浮窗压住；语音结束后按原状态恢复。
@@ -2164,6 +2177,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         // 手机插入检测：CarPlay 自动 USB 断电重连（每个 NUI 进程最多执行一次）
+        com.nui.launcher.car.UsbPhoneAutoPower.setBeforeCycleAction(carPlayBeforeCycleAction)
         com.nui.launcher.car.UsbPhoneAutoPower.start(applicationContext)
 
         // 车控后台：锁车自动关窗 + 档位/车门语音监听（车机服务未就绪时重试）
@@ -2834,6 +2848,7 @@ class MainActivity : AppCompatActivity() {
         if (::cornerMaskLayer.isInitialized) cornerMaskLayer.release()
         if (::musicHost.isInitialized) musicHost.onDestroy()
         if (::videoHost.isInitialized) videoHost.release()
+        com.nui.launcher.car.UsbPhoneAutoPower.clearBeforeCycleAction(carPlayBeforeCycleAction)
         minusProgressTick?.let { minusProgressHandler.removeCallbacks(it) }
         minusProgressTick = null
         super.onDestroy()

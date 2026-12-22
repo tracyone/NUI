@@ -160,6 +160,16 @@ class MusicHost(
         Log.i(TAG, "语音唤醒：暂停音乐 ${c.packageName}")
     }
 
+    /** CarPlay 自动开关电前：仅在绑定/NUI 音乐正在播放时暂停，不自动恢复（等同用户暂停） */
+    fun pauseForCarPlay() {
+        val c = currentController ?: return
+        val st = c.playbackState ?: return
+        if (st.state != PlaybackState.STATE_PLAYING) return
+        userPause()
+        runCatching { c.transportControls.pause() }
+        Log.i(TAG, "CarPlay 自动开关电：暂停音乐 ${c.packageName}")
+    }
+
     /** 语音助手窗口消失后恢复音乐：只恢复被语音暂停的音乐，用户自己暂停的不受影响。 */
     fun resumeAfterVoice() {
         if (!voicePausedMusic) return
@@ -466,9 +476,9 @@ class MusicHost(
     fun openApp() = launchPreferredApp(autoReturn = false)
 
     /**
-     * 桌面启动后自动启动绑定音乐（可配置延迟），启动后自动返回桌面（复用 [launchPreferredApp] 的
-     * 3 秒返回逻辑）并开始播放。仅在用户开启"自动启动音乐"且已绑定音乐 App 时生效，
-     * 全程只触发一次（静态去重）。未绑定音乐 App 时静默跳过，不弹选择框。
+     * 桌面启动后自动启动绑定音乐（可配置延迟），按配置的返回时刻回桌面并开始播放。
+     * 仅在用户开启"自动启动音乐"且已绑定音乐 App 时生效，全程只触发一次（静态去重）。
+     * 未绑定音乐 App 时静默跳过，不弹选择框。
      */
     fun autoLaunchIfEnabled() {
         if (autoLaunched) return
@@ -476,9 +486,11 @@ class MusicHost(
         val pkg = prefs.getString(KEY_APP, null) ?: return
         autoLaunched = true
         val delaySec = UiTheme.musicAutoLaunchDelaySec(context)
-        Log.i(TAG, "自动启动音乐 $pkg，延迟 $delaySec 秒")
+        val returnSec = UiTheme.musicAutoReturnDelaySec(context)
+        val returnDelayMs = ((returnSec - delaySec).coerceAtLeast(1)) * 1000L
+        Log.i(TAG, "自动启动音乐 $pkg，延迟 $delaySec 秒，返回时刻 $returnSec 秒")
         handler.postDelayed({
-            launchPreferredApp(autoReturn = true)
+            launchPreferredApp(autoReturn = true, returnDelayMs = returnDelayMs)
             // 启动后等 App 冷启动 + MediaSession 就绪，再补一次 play 开始播放；
             // 车机音乐 App 冷启动慢，双保险：8 秒、12 秒各试一次（已播放则跳过）。
             handler.postDelayed({ autoPlay() }, AUTO_PLAY_DELAY_MS)
@@ -1105,13 +1117,13 @@ class MusicHost(
      *    然后 onShowFloat 恢复地图浮窗——高德浮窗最后创建，盖住酷我 FloatApp。 */
     /**
      * 启动已绑定的音乐 App。
-     * @param autoReturn true＝启动后延迟 3 秒自动回到桌面（用于启动卡"点击打开音乐"、长按切换 App：
-     *                   起播后回桌面用卡片控制）；
+     * @param autoReturn true＝启动后延迟返回桌面（用于启动卡"点击打开音乐"、自动启动桌面音乐）；
      *                   false＝只把 App 打开并**停留在 App 内**（用于播放中点击封面/卡片非按钮区：
      *                   用户是要进 App 选歌/操作，不应被强制拉回桌面）。
      *                   不自动返回时，地图/歌词浮窗的恢复交给 MainActivity.onResume() 的 resumeFloat()。
+     * @param returnDelayMs 自动返回桌面的延迟（默认 3 秒；自动启动音乐按配置的启动/返回时刻计算）
      */
-    private fun launchPreferredApp(autoReturn: Boolean = true) {
+    private fun launchPreferredApp(autoReturn: Boolean = true, returnDelayMs: Long = 3000L) {
         val pkg = prefs.getString(KEY_APP, null)
         if (pkg != null) {
             // 车机版音乐 App（如酷我车机版）可能没有 LAUNCHER activity，getLaunchIntentForPackage 返回 null，
@@ -1131,10 +1143,11 @@ class MusicHost(
                 // 补发一次夺回桌面（与 MapHost.goBackToNui 双保险同策略）。
                 // 带 EXTRA_AUTO_BACK：第二次返回时 NUI 可能已在前台，只保持当前页，
                 // 避免误触发 onNewIntent 的 page 切换/外部恢复逻辑
-                handler.postDelayed({ backToNui() }, 3000L)
-                handler.postDelayed({ backToNui() }, 5500L)
+                val backDelayMs = returnDelayMs.coerceAtLeast(500L)
+                handler.postDelayed({ backToNui() }, backDelayMs)
+                handler.postDelayed({ backToNui() }, backDelayMs + 2500L)
                 // 回 NUI 后延迟更久再恢复地图浮窗：让酷我 FloatApp 先创建，高德后创建在 z-order 上层
-                handler.postDelayed({ onShowFloat?.invoke() }, 8000L)
+                handler.postDelayed({ onShowFloat?.invoke() }, backDelayMs + 5000L)
                 return
             }
             NuiToast.show(context, "无法启动已绑定的音乐 App（$pkg）", Toast.LENGTH_SHORT)

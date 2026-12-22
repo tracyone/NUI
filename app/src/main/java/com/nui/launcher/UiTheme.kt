@@ -1,6 +1,7 @@
 package com.nui.launcher
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.content.res.Configuration
 
 /** 桌面深浅模式：跟随系统 / 深色 / 浅色 / 跟随地图，默认跟随地图 */
@@ -22,6 +23,13 @@ object UiTheme {
     private const val KEY_MAP_RETURN_DELAY_SEC = "map_return_delay_sec"
     private const val KEY_MUSIC_AUTO_LAUNCH = "music_auto_launch"
     private const val KEY_MUSIC_AUTO_LAUNCH_DELAY_SEC = "music_auto_launch_delay_sec"
+    private const val KEY_MUSIC_AUTO_RETURN_DELAY_SEC = "music_auto_return_delay_sec"
+    private const val KEY_DELAY_DEFAULTS_V2 = "delay_defaults_migrated_v2"
+
+    const val DEFAULT_MAP_LAUNCH_DELAY_SEC = 40
+    const val DEFAULT_MAP_RETURN_DELAY_SEC = 45
+    const val DEFAULT_MUSIC_AUTO_LAUNCH_DELAY_SEC = 100
+    const val DEFAULT_MUSIC_AUTO_RETURN_DELAY_SEC = 105
     private const val KEY_UI_DPI = "ui_dpi"
     private const val KEY_AUTO_MINUS = "auto_minus"
     private const val KEY_AUTO_MINUS_MINUTES = "auto_minus_minutes" // 旧：分钟存储（兼容读取迁移）
@@ -128,9 +136,34 @@ object UiTheme {
             .edit().putBoolean(KEY_SHOW_STATUS_BAR, show).apply()
     }
 
-    /** 桌面启动后第几秒自动启动外部地图（高德）；0 = 立即启动。默认 5 秒 */
-    fun mapLaunchDelaySec(ctx: Context): Int =
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_MAP_LAUNCH_DELAY_SEC, 5)
+    /** 旧版本默认 5/10/40 秒，升级后一次性迁移到新默认 40/45/100/105 秒；用户自定义值不动 */
+    private fun migrateLegacyDelayDefaultsIfNeeded(sp: SharedPreferences) {
+        if (sp.getBoolean(KEY_DELAY_DEFAULTS_V2, false)) return
+        val edit = sp.edit()
+        if (sp.contains(KEY_MAP_LAUNCH_DELAY_SEC) &&
+            sp.getInt(KEY_MAP_LAUNCH_DELAY_SEC, DEFAULT_MAP_LAUNCH_DELAY_SEC) == 5
+        ) {
+            edit.putInt(KEY_MAP_LAUNCH_DELAY_SEC, DEFAULT_MAP_LAUNCH_DELAY_SEC)
+        }
+        if (sp.contains(KEY_MAP_RETURN_DELAY_SEC) &&
+            sp.getInt(KEY_MAP_RETURN_DELAY_SEC, DEFAULT_MAP_RETURN_DELAY_SEC) == 10
+        ) {
+            edit.putInt(KEY_MAP_RETURN_DELAY_SEC, DEFAULT_MAP_RETURN_DELAY_SEC)
+        }
+        if (sp.contains(KEY_MUSIC_AUTO_LAUNCH_DELAY_SEC) &&
+            sp.getInt(KEY_MUSIC_AUTO_LAUNCH_DELAY_SEC, DEFAULT_MUSIC_AUTO_LAUNCH_DELAY_SEC) == 40
+        ) {
+            edit.putInt(KEY_MUSIC_AUTO_LAUNCH_DELAY_SEC, DEFAULT_MUSIC_AUTO_LAUNCH_DELAY_SEC)
+        }
+        edit.putBoolean(KEY_DELAY_DEFAULTS_V2, true).apply()
+    }
+
+    /** 桌面启动后第几秒自动启动外部地图（高德）；0 = 立即启动。默认 40 秒 */
+    fun mapLaunchDelaySec(ctx: Context): Int {
+        val sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        migrateLegacyDelayDefaultsIfNeeded(sp)
+        return sp.getInt(KEY_MAP_LAUNCH_DELAY_SEC, DEFAULT_MAP_LAUNCH_DELAY_SEC)
+    }
 
     fun setMapLaunchDelaySec(ctx: Context, sec: Int) {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -138,9 +171,12 @@ object UiTheme {
     }
 
     /** 桌面启动后第几秒返回桌面（绝对时间，非"启动后等几秒"）。
-     *  实际高德运行时长 = 返回时刻 - 启动时刻。默认 10 秒（配合启动延迟 5 秒，高德运行 5 秒）。 */
-    fun mapReturnDelaySec(ctx: Context): Int =
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_MAP_RETURN_DELAY_SEC, 10)
+     *  实际高德运行时长 = 返回时刻 - 启动时刻。默认 45 秒（配合启动延迟 40 秒，高德运行 5 秒）。 */
+    fun mapReturnDelaySec(ctx: Context): Int {
+        val sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        migrateLegacyDelayDefaultsIfNeeded(sp)
+        return sp.getInt(KEY_MAP_RETURN_DELAY_SEC, DEFAULT_MAP_RETURN_DELAY_SEC)
+    }
 
     fun setMapReturnDelaySec(ctx: Context, sec: Int) {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -156,13 +192,28 @@ object UiTheme {
             .edit().putBoolean(KEY_MUSIC_AUTO_LAUNCH, enabled).apply()
     }
 
-    /** 桌面启动后第几秒自动启动绑定音乐 App；默认 40 秒 */
-    fun musicAutoLaunchDelaySec(ctx: Context): Int =
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_MUSIC_AUTO_LAUNCH_DELAY_SEC, 40)
+    /** 桌面启动后第几秒自动启动绑定音乐 App；默认 100 秒 */
+    fun musicAutoLaunchDelaySec(ctx: Context): Int {
+        val sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        migrateLegacyDelayDefaultsIfNeeded(sp)
+        return sp.getInt(KEY_MUSIC_AUTO_LAUNCH_DELAY_SEC, DEFAULT_MUSIC_AUTO_LAUNCH_DELAY_SEC)
+    }
 
     fun setMusicAutoLaunchDelaySec(ctx: Context, sec: Int) {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putInt(KEY_MUSIC_AUTO_LAUNCH_DELAY_SEC, sec.coerceIn(0, 120)).apply()
+            .edit().putInt(KEY_MUSIC_AUTO_LAUNCH_DELAY_SEC, sec.coerceIn(0, 300)).apply()
+    }
+
+    /** 桌面启动后第几秒返回桌面（绝对时间，非"启动后等几秒"）；默认 105 秒 */
+    fun musicAutoReturnDelaySec(ctx: Context): Int {
+        val sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        migrateLegacyDelayDefaultsIfNeeded(sp)
+        return sp.getInt(KEY_MUSIC_AUTO_RETURN_DELAY_SEC, DEFAULT_MUSIC_AUTO_RETURN_DELAY_SEC)
+    }
+
+    fun setMusicAutoReturnDelaySec(ctx: Context, sec: Int) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putInt(KEY_MUSIC_AUTO_RETURN_DELAY_SEC, sec.coerceIn(1, 300)).apply()
     }
 
     /** 默认 Dock 图标大小（dp），renderDock 按 [dockIconScale] 缩放 */

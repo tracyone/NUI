@@ -500,13 +500,13 @@ class NavHost(
          * 给高德车机版发送结束导航广播（KEY_TYPE=10010）。
          * 桌面 Activity 不在（导航中停在高德）时，语音兜底路径也直接调用这里。
          */
-        fun stopNavigation(context: Context): Boolean {
+        fun stopNavigation(context: Context, showToast: Boolean = true): Boolean {
             val installed = runCatching {
                 context.packageManager.getPackageInfo(APP_AMAP, 0)
                 true
             }.getOrDefault(false)
             if (!installed) {
-                NuiToast.show(context, "未安装高德地图", Toast.LENGTH_LONG)
+                if (showToast) NuiToast.show(context, "未安装高德地图", Toast.LENGTH_LONG)
                 return false
             }
             val intent = Intent(ACTION_RECV).apply {
@@ -519,11 +519,13 @@ class NavHost(
                 .onFailure { Log.w(TAG, "发送 10010 失败: ${it.message}") }
                 .isSuccess
             Log.i(TAG, "结束导航(10010) 发送${if (ok) "成功" else "失败"}")
-            NuiToast.show(
-                context,
-                if (ok) "已结束导航" else "结束导航失败",
-                if (ok) Toast.LENGTH_SHORT else Toast.LENGTH_LONG,
-            )
+            if (showToast) {
+                NuiToast.show(
+                    context,
+                    if (ok) "已结束导航" else "结束导航失败",
+                    if (ok) Toast.LENGTH_SHORT else Toast.LENGTH_LONG,
+                )
+            }
             return ok
         }
     }

@@ -58,6 +58,7 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var edMapLaunch: EditText
     private lateinit var edMapReturn: EditText
     private lateinit var edMusicLaunch: EditText
+    private lateinit var edMusicReturn: EditText
     private lateinit var checkSystem: TextView
     private lateinit var checkDark: TextView
     private lateinit var checkLight: TextView
@@ -140,6 +141,7 @@ class SettingsActivity : AppCompatActivity() {
         edMapLaunch = findViewById(R.id.edMapLaunch)
         edMapReturn = findViewById(R.id.edMapReturn)
         edMusicLaunch = findViewById(R.id.edMusicLaunch)
+        edMusicReturn = findViewById(R.id.edMusicReturn)
         findViewById<View>(R.id.optRestart).setOnClickListener { restartDesktop() }
         // 左侧菜单可滚动时底部渐隐提示（DPI 大时"应用/关于"在屏外，提示用户下滑）
         findViewById<android.widget.ScrollView>(R.id.leftMenuScroll).setOnScrollChangeListener { _, _, _, _, _ ->
@@ -209,6 +211,8 @@ class SettingsActivity : AppCompatActivity() {
         // 音乐：自动启动延迟配置，输入即时保存
         edMusicLaunch.setOnEditorActionListener { _, _, _ -> saveMusicConfig(); true }
         edMusicLaunch.setOnFocusChangeListener { _, hasFocus -> if (!hasFocus) saveMusicConfig() }
+        edMusicReturn.setOnEditorActionListener { _, _, _ -> saveMusicConfig(); true }
+        edMusicReturn.setOnFocusChangeListener { _, hasFocus -> if (!hasFocus) saveMusicConfig() }
 
         // 外观：跟随系统 / 深色 / 浅色（切换后立即整页刷新配色）
         findViewById<View>(R.id.optSystem).setOnClickListener {
@@ -412,6 +416,7 @@ class SettingsActivity : AppCompatActivity() {
         findViewById<View>(R.id.checkMusicAutoLaunch).visibility =
             if (UiTheme.musicAutoLaunchEnabled(this)) View.VISIBLE else View.GONE
         edMusicLaunch.setText(UiTheme.musicAutoLaunchDelaySec(this).toString())
+        edMusicReturn.setText(UiTheme.musicAutoReturnDelaySec(this).toString())
     }
 
     /** 切换分类：0=音乐，1=方向盘，2=外观 */
@@ -536,10 +541,12 @@ class SettingsActivity : AppCompatActivity() {
         if (ret != null) UiTheme.setMapReturnDelaySec(this, ret)
     }
 
-    /** 保存输入框中的音乐自动启动延迟配置 */
+    /** 保存输入框中的音乐自动启动/返回时刻配置 */
     private fun saveMusicConfig() {
         val sec = edMusicLaunch.text.toString().toIntOrNull()
+        val ret = edMusicReturn.text.toString().toIntOrNull()
         if (sec != null) UiTheme.setMusicAutoLaunchDelaySec(this, sec)
+        if (ret != null) UiTheme.setMusicAutoReturnDelaySec(this, ret)
     }
 
     /** 设置页跟随深浅模式：整页配色动态应用（系统切深浅时自动跟随） */
@@ -625,6 +632,8 @@ class SettingsActivity : AppCompatActivity() {
         edMapReturn.background = editBg
         edMusicLaunch.setTextColor(p.label)
         edMusicLaunch.background = editBg
+        edMusicReturn.setTextColor(p.label)
+        edMusicReturn.background = editBg
         // 关于
         findViewById<TextView>(R.id.groupTitleAbout).setTextColor(p.value)
         findViewById<View>(R.id.dividerAbout).setBackgroundColor(p.divider)

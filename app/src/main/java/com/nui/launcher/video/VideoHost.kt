@@ -273,6 +273,17 @@ class VideoHost(
         savePosition()
     }
 
+    /** CarPlay 自动开关电前：视频正在播放时暂停（保持当前视频/进度，不自动恢复） */
+    fun pauseForCarPlay() {
+        // 全屏播放器使用独立 MediaPlayer，需同步暂停
+        VideoFullscreenActivity.pauseActiveForCarPlay()
+        if (currentPath == null) return
+        if (mediaPlayer?.isPlaying == true || wantPlaying) {
+            pause()
+            Log.i(TAG, "CarPlay 自动开关电：暂停视频")
+        }
+    }
+
     fun seekBy(deltaMs: Long) {
         val mp = mediaPlayer ?: return
         if (!prepared) return

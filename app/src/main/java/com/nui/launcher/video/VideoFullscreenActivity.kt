@@ -51,6 +51,7 @@ class VideoFullscreenActivity : Activity(), android.view.TextureView.SurfaceText
         super.onCreate(savedInstanceState)
         binding = ActivityVideoFullscreenBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        active = java.lang.ref.WeakReference(this)
         enterImmersive()
 
         startPosition = intent.getIntExtra(EXTRA_POSITION, 0)
@@ -247,6 +248,18 @@ class VideoFullscreenActivity : Activity(), android.view.TextureView.SurfaceText
         }
     }
 
+    /** CarPlay 自动开关电前：全屏视频正在播放时暂停，保持进度并显示播放按钮，不自动恢复 */
+    fun pauseForCarPlay() {
+        val mp = mediaPlayer ?: return
+        if (!prepared || !mp.isPlaying) return
+        runCatching { mp.pause() }
+        updatePlayIcon()
+        handler.removeCallbacks(autoHideRunnable)
+        controlsVisible = true
+        binding.videoFullscreenControls.visibility = View.VISIBLE
+        Log.i(TAG, "CarPlay 自动开关电：暂停全屏视频")
+    }
+
     private fun togglePlay() {
         val mp = mediaPlayer ?: return
         if (!prepared) return
@@ -433,6 +446,7 @@ class VideoFullscreenActivity : Activity(), android.view.TextureView.SurfaceText
     }
 
     override fun onDestroy() {
+        if (active?.get() === this) active = null
         super.onDestroy()
         tickRunning = false
         handler.removeCallbacksAndMessages(null)
@@ -443,6 +457,12 @@ class VideoFullscreenActivity : Activity(), android.view.TextureView.SurfaceText
 
     companion object {
         private const val TAG = "VideoFullscreen"
+        @Volatile private var active: java.lang.ref.WeakReference<VideoFullscreenActivity>? = null
+
+        /** 供 CarPlay 自动开关电前置动作暂停当前全屏视频 */
+        fun pauseActiveForCarPlay() {
+            active?.get()?.pauseForCarPlay()
+        }
         const val EXTRA_PATH = "extra_video_path"
         const val EXTRA_POSITION = "extra_video_position"
         const val EXTRA_PLAYING = "extra_video_playing"

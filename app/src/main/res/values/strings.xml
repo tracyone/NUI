@@ -23,12 +23,12 @@
     <string name="map_app_hint">点击可更换悬浮地图应用；首次启动的自动拉起与导航按钮都使用该应用</string>
     <string name="map_launch_delay_title">启动高德延迟（秒）</string>
     <string name="map_return_delay_title">返回桌面延迟（秒）</string>
-    <string name="map_launch_delay_hint">桌面启动后第 N 秒自动启动高德，0 = 立即</string>
+    <string name="map_launch_delay_hint">桌面启动后第 N 秒自动启动高德，第 M 秒返回桌面；0 = 立即启动</string>
     <string name="map_return_delay_hint">启动高德后等 N 秒再返回桌面</string>
     <string name="carplay_auto_usb_power">carplay自动开关电</string>
     <string name="carplay_auto_usb_power_on">已开启</string>
     <string name="carplay_auto_usb_power_off">已关闭</string>
-    <string name="carplay_auto_usb_power_hint">NUI 启动后首次检测到 CarPlay 已连接（carplay_connect 稳定 1.2 秒）后自动给 USB 断电再上电一次，每个 NUI 进程只执行一次</string>
+    <string name="carplay_auto_usb_power_hint">NUI 启动后首次检测到 CarPlay 已连接（carplay_connect 稳定 1.2 秒）后：暂停 NUI 音乐/视频、结束高德导航并收起悬浮地图，再自动给 USB 断电再上电一次，每个 NUI 进程只执行一次</string>
     <string name="about">关于</string>
     <string name="about_author">作者</string>
     <string name="about_version">版本</string>
@@ -48,6 +48,9 @@
     <string name="auto_hold_voice_off">已关闭</string>
     <string name="auto_hold_voice_text_label">播报文字</string>
     <string name="auto_hold_voice_hint">AUTO HOLD 进入已保持状态时播报，留空则不播报</string>
+    <string name="reset_default">恢复默认</string>
+    <string name="gear_voice_reset_done">档位语音已恢复默认</string>
+    <string name="auto_hold_voice_reset_done">自动驻车语音已恢复默认</string>
     <string name="restart_desktop">重启桌面</string>
     <string name="restart_desktop_hint">重启 NUI</string>
     <string name="theme_system">跟随系统</string>
@@ -91,8 +94,9 @@
     <string name="desktop_lyric_title">显示桌面歌词</string>
     <string name="desktop_lyric_hint">开启后播放中始终显示歌词框，没有歌词时会说明原因；关闭后完全不显示</string>
     <string name="music_auto_launch_title">启动桌面后自动启动音乐</string>
-    <string name="music_auto_launch_delay_title">自动启动音乐延迟（秒）</string>
-    <string name="music_auto_launch_hint">开启后桌面启动自动启动绑定的音乐 App 并返回桌面；未绑定音乐 App 时不启动</string>
+    <string name="music_auto_launch_delay_title">自动启动音乐时刻（秒）</string>
+    <string name="music_auto_return_delay_title">返回桌面时刻（秒）</string>
+    <string name="music_auto_launch_hint">开启后桌面启动后第 N 秒自动启动绑定的音乐 App，第 M 秒返回桌面；未绑定音乐 App 时不启动</string>
     <string name="key_mapping_list">方向盘按键映射</string>
     <string name="add_key_mapping">添加按键映射</string>
     <string name="edit">编辑</string>

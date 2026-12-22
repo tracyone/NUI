@@ -64,6 +64,7 @@ class SettingsDialog(context: Context) : Dialog(context) {
     private lateinit var edMapLaunch: EditText
     private lateinit var edMapReturn: EditText
     private lateinit var edMusicLaunch: EditText
+    private lateinit var edMusicReturn: EditText
     private lateinit var tvMapAppValue: TextView
     private lateinit var checkSystem: TextView
     private lateinit var checkDark: TextView
@@ -200,6 +201,7 @@ class SettingsDialog(context: Context) : Dialog(context) {
         edMapLaunch = findViewById(R.id.edMapLaunch)
         edMapReturn = findViewById(R.id.edMapReturn)
         edMusicLaunch = findViewById(R.id.edMusicLaunch)
+        edMusicReturn = findViewById(R.id.edMusicReturn)
         tvMapAppValue = findViewById(R.id.tvMapAppValue)
         tvCarplayAutoUsbStatus = findViewById(R.id.tvCarplayAutoUsbStatus)
         edGearVoiceP = bindGearVoiceField(R.id.edGearVoiceP, "P")
@@ -209,6 +211,23 @@ class SettingsDialog(context: Context) : Dialog(context) {
         tvAutoHoldVoiceStatus = findViewById(R.id.tvAutoHoldVoiceStatus)
         edAutoHoldVoiceText = findViewById(R.id.edAutoHoldVoiceText)
         bindAutoHoldVoiceField()
+        findViewById<View>(R.id.btnResetGearVoice).setOnClickListener {
+            edGearVoiceP.setText(CarStateVoice.defaultGearVoiceText("P"))
+            edGearVoiceD.setText(CarStateVoice.defaultGearVoiceText("D"))
+            edGearVoiceN.setText(CarStateVoice.defaultGearVoiceText("N"))
+            edGearVoiceR.setText(CarStateVoice.defaultGearVoiceText("R"))
+            android.widget.Toast.makeText(
+                context, context.getString(R.string.gear_voice_reset_done),
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+        }
+        findViewById<View>(R.id.btnResetAutoHoldVoice).setOnClickListener {
+            edAutoHoldVoiceText.setText(CarStateVoice.DEFAULT_AUTO_HOLD_VOICE_TEXT)
+            android.widget.Toast.makeText(
+                context, context.getString(R.string.auto_hold_voice_reset_done),
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+        }
         findViewById<View>(R.id.optAutoHoldVoice).setOnClickListener {
             val appCtx = context.applicationContext
             val next = !CarStateVoice.isAutoHoldVoiceEnabled(appCtx)
@@ -320,6 +339,8 @@ class SettingsDialog(context: Context) : Dialog(context) {
         edMapReturn.setOnFocusChangeListener { _, hasFocus -> if (!hasFocus) saveMapConfig() }
         edMusicLaunch.setOnEditorActionListener { _, _, _ -> saveMusicConfig(); true }
         edMusicLaunch.setOnFocusChangeListener { _, hasFocus -> if (!hasFocus) saveMusicConfig() }
+        edMusicReturn.setOnEditorActionListener { _, _, _ -> saveMusicConfig(); true }
+        edMusicReturn.setOnFocusChangeListener { _, hasFocus -> if (!hasFocus) saveMusicConfig() }
 
         findViewById<View>(R.id.optSystem).setOnClickListener {
             UiTheme.setMode(context, UiTheme.Mode.SYSTEM)
@@ -958,10 +979,12 @@ class SettingsDialog(context: Context) : Dialog(context) {
         if (ret != null) UiTheme.setMapReturnDelaySec(context, ret)
     }
 
-    /** 保存输入框中的音乐自动启动延迟配置 */
+    /** 保存输入框中的音乐自动启动/返回时刻配置 */
     private fun saveMusicConfig() {
         val sec = edMusicLaunch.text.toString().toIntOrNull()
+        val ret = edMusicReturn.text.toString().toIntOrNull()
         if (sec != null) UiTheme.setMusicAutoLaunchDelaySec(context, sec)
+        if (ret != null) UiTheme.setMusicAutoReturnDelaySec(context, ret)
     }
 
     /**
@@ -1088,6 +1111,10 @@ class SettingsDialog(context: Context) : Dialog(context) {
         edMapReturn.background = editBg
         edMusicLaunch.setTextColor(p.label)
         edMusicLaunch.background = editBg
+        edMusicReturn.setTextColor(p.label)
+        edMusicReturn.background = editBg
+        findViewById<TextView>(R.id.btnResetGearVoice).setTextColor(p.value)
+        findViewById<TextView>(R.id.btnResetAutoHoldVoice).setTextColor(p.value)
         findViewById<TextView>(R.id.groupTitleGearVoice).setTextColor(p.label)
         findViewById<TextView>(R.id.tvGearVoiceHint).setTextColor(p.value)
         for (labelId in listOf(
@@ -1258,11 +1285,12 @@ class SettingsDialog(context: Context) : Dialog(context) {
             if (MusicHost.desktopLyricEnabled(context)) View.VISIBLE else View.GONE
     }
 
-    /** 自动启动音乐开关状态 + 延迟输入框 */
+    /** 自动启动音乐开关状态 + 启动/返回时刻输入框 */
     private fun renderMusicAutoLaunch() {
         findViewById<View>(R.id.checkMusicAutoLaunch).visibility =
             if (UiTheme.musicAutoLaunchEnabled(context)) View.VISIBLE else View.GONE
         edMusicLaunch.setText(UiTheme.musicAutoLaunchDelaySec(context).toString())
+        edMusicReturn.setText(UiTheme.musicAutoReturnDelaySec(context).toString())
     }
 
     /** 男声能力检测：系统 TTS 无男声音色时置灰不可点；若当前已选男声则回退女声（不播报）。
