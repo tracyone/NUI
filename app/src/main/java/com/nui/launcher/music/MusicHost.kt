@@ -161,14 +161,14 @@ class MusicHost(
         Log.i(TAG, "语音唤醒：暂停音乐 ${c.packageName}")
     }
 
-    /** CarPlay 自动开关电前：仅在绑定/NUI 音乐正在播放时暂停，不自动恢复（等同用户暂停） */
+    /** CarPlay 进入前台/自动开关电前：仅在绑定/NUI 音乐正在播放时暂停，不自动恢复（等同用户暂停） */
     fun pauseForCarPlay() {
         val c = currentController ?: return
         val st = c.playbackState ?: return
         if (st.state != PlaybackState.STATE_PLAYING) return
         userPause()
         runCatching { c.transportControls.pause() }
-        Log.i(TAG, "CarPlay 自动开关电：暂停音乐 ${c.packageName}")
+        Log.i(TAG, "CarPlay 进入前台：暂停音乐 ${c.packageName}")
     }
 
     /** 语音助手窗口消失后恢复音乐：只恢复被语音暂停的音乐，用户自己暂停的不受影响。 */

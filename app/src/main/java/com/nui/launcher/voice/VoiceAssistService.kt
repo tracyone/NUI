@@ -8,6 +8,7 @@ import android.util.Log
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import com.nui.launcher.car.CarPlaySession
 import com.nui.launcher.climate.ClimateHost
 import com.nui.launcher.settings.KeyMapConfig
 
@@ -47,6 +48,8 @@ class VoiceAssistService : AccessibilityService() {
         private const val CLOSE_VOICE_DELAY_MS = 120L
         /** 兜底轮询间隔：常驻进程的语音窗口复用时不发 WINDOW_STATE_CHANGED，只有事件流会漏检 */
         private const val WATCH_MS = 500L
+        /** CarPlay 窗口状态刷新防抖：窗口切换事件后等窗口列表稳定再查 */
+        private const val CARPLAY_REFRESH_DELAY_MS = 120L
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -102,6 +105,22 @@ class VoiceAssistService : AccessibilityService() {
         }
     }
 
+    private val carPlayRefreshRunnable = Runnable { refreshCarPlayForeground() }
+
+    /** 窗口切换事件后尽快刷新一次 CarPlay 前台状态（轮询兜底，防事件丢失/复用） */
+    private fun scheduleCarPlayRefresh() {
+        handler.removeCallbacks(carPlayRefreshRunnable)
+        handler.postDelayed(carPlayRefreshRunnable, CARPLAY_REFRESH_DELAY_MS)
+    }
+
+    /** CarPlay 界面是否在前台：只认应用窗口，忽略 NUI 自己的悬浮窗 */
+    private fun refreshCarPlayForeground() {
+        val visible = appWindowVisible(CarPlaySession.UI_PACKAGE) || runCatching {
+            rootInActiveWindow?.packageName?.toString() == CarPlaySession.UI_PACKAGE
+        }.getOrDefault(false)
+        CarPlaySession.updateForeground(visible)
+    }
+
     private val finalizeRunnable = Runnable { dispatchCommand() }
 
     override fun onServiceConnected() {
@@ -109,6 +128,7 @@ class VoiceAssistService : AccessibilityService() {
         VoiceAssistBus.setBackHandler { performGlobalAction(GLOBAL_ACTION_BACK) }
         // 前台探测：只认应用窗口，忽略自家的悬浮窗/弹窗事件干扰
         VoiceAssistBus.setForegroundProbe { pkg -> appWindowVisible(pkg) }
+        refreshCarPlayForeground()
         Log.d(
             TAG,
             "service connected, hideFloat=${VoiceAssist.enabled(this)}, commands=${VoiceAssist.commandEnabled(this)}",
@@ -156,6 +176,7 @@ class VoiceAssistService : AccessibilityService() {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
                 Log.d(TAG, "window: $pkg / $cls")
                 VoiceAssistBus.updateForeground(pkg)
+                scheduleCarPlayRefresh()
                 if (!VoiceAssist.enabled(this) && !VoiceAssist.commandEnabled(this)) {
                     if (VoiceAssistBus.active) handler.post(endRunnable)
                     return
@@ -316,6 +337,8 @@ class VoiceAssistService : AccessibilityService() {
     }
 
     private fun watchTick() {
+        // CarPlay 前台探测独立于语音助手功能开关：即使用户关了语音指令，也要检测 CarPlay 进出
+        refreshCarPlayForeground()
         if (!VoiceAssist.enabled(this) && !VoiceAssist.commandEnabled(this)) {
             if (VoiceAssistBus.active) handler.post(endRunnable)
             return
@@ -395,6 +418,8 @@ class VoiceAssistService : AccessibilityService() {
         handler.removeCallbacks(watchRunnable)
         handler.removeCallbacks(endRunnable)
         handler.removeCallbacks(finalizeRunnable)
+        handler.removeCallbacks(carPlayRefreshRunnable)
+        CarPlaySession.updateForeground(false)
         if (VoiceAssistBus.active) VoiceAssistBus.setActive(false)
     }
 
@@ -403,6 +428,8 @@ class VoiceAssistService : AccessibilityService() {
         handler.removeCallbacks(watchRunnable)
         handler.removeCallbacks(endRunnable)
         handler.removeCallbacks(finalizeRunnable)
+        handler.removeCallbacks(carPlayRefreshRunnable)
+        CarPlaySession.updateForeground(false)
         if (VoiceAssistBus.active) VoiceAssistBus.setActive(false)
         super.onDestroy()
     }

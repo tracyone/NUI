@@ -32,6 +32,7 @@ import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
 import com.google.android.material.card.MaterialCardView
 import com.nui.launcher.car.CarProps
+import com.nui.launcher.car.CarPlaySession
 import com.nui.launcher.climate.ClimateHost
 import com.nui.launcher.databinding.ActivityMainBinding
 import com.nui.launcher.map.MapHost
@@ -76,24 +77,16 @@ class MainActivity : AppCompatActivity() {
     /** 当前打开的桌面设置面板（选壁纸返回后刷新状态） */
     private var settingsDialog: com.nui.launcher.settings.SettingsDialog? = null
 
-    /** CarPlay 自动开关电前：暂停 NUI 音乐/视频、停止高德导航、收起悬浮地图 */
-    private val carPlayBeforeCycleAction: () -> Unit = {
-        if (!isDestroyed && !isFinishing) {
-            if (::videoHost.isInitialized) videoHost.pauseForCarPlay()
-            if (::musicHost.isInitialized) musicHost.pauseForCarPlay()
-            com.nui.launcher.nav.NavHost.stopNavigation(this, showToast = false)
-            if (::mapHost.isInitialized) {
-                mapHost.closeFloat()
-                mapHost.setDividerVisible(false)
-            }
-        }
-    }
-
     /**
      * 语音助手唤醒/结束：唤醒时把高德悬浮地图（含分割条、圆角遮罩）收起来，
      * 否则语音界面会被浮窗压住；语音结束后按原状态恢复。
      */
     private val voiceAssistListener = VoiceAssistBus.Listener { active -> onVoiceAssistChanged(active) }
+
+    /** CarPlay 界面进入/退出：由无障碍服务检测前台窗口后回调（每次进出都会触发，不限于首次连接） */
+    private val carPlaySessionListener = CarPlaySession.Listener { foreground ->
+        runOnUiThread { onCarPlayForegroundChanged(foreground) }
+    }
 
     /** 语音界面里读到的指令（导航到XX / 回家 / 打开XX），在无障碍服务线程回调，切到主线程执行 */
     private val voiceCommandListener = VoiceAssistBus.CommandListener { command ->
@@ -2177,8 +2170,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         // 手机插入检测：CarPlay 自动 USB 断电重连（每个 NUI 进程最多执行一次）
-        com.nui.launcher.car.UsbPhoneAutoPower.setBeforeCycleAction(carPlayBeforeCycleAction)
         com.nui.launcher.car.UsbPhoneAutoPower.start(applicationContext)
+
+        // CarPlay 界面进出检测：每次进入 CarPlay 都停导航/暂停媒体/挂起巡航广播，退出只恢复广播
+        CarPlaySession.addListener(carPlaySessionListener)
+        if (CarPlaySession.isForeground) binding.root.post { onCarPlayForegroundChanged(true) }
 
         // 车控后台：锁车自动关窗 + 档位/车门语音监听（车机服务未就绪时重试）
         Thread {
@@ -2843,6 +2839,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        CarPlaySession.removeListener(carPlaySessionListener)
         VoiceAssistBus.removeListener(voiceAssistListener)
         VoiceAssistBus.removeCommandListener(voiceCommandListener)
         unregisterReceiver(amapDayNightReceiver)
@@ -2861,7 +2858,6 @@ class MainActivity : AppCompatActivity() {
         if (::cornerMaskLayer.isInitialized) cornerMaskLayer.release()
         if (::musicHost.isInitialized) musicHost.onDestroy()
         if (::videoHost.isInitialized) videoHost.release()
-        com.nui.launcher.car.UsbPhoneAutoPower.clearBeforeCycleAction(carPlayBeforeCycleAction)
         minusProgressTick?.let { minusProgressHandler.removeCallbacks(it) }
         minusProgressTick = null
         super.onDestroy()
@@ -3283,6 +3279,31 @@ class MainActivity : AppCompatActivity() {
         // 语音唤醒感知：无障碍服务在同一进程，通过总线路由到这里
         VoiceAssistBus.addListener(voiceAssistListener)
         VoiceAssistBus.addCommandListener(voiceCommandListener)
+    }
+
+    /**
+     * CarPlay 界面进入/退出前台：
+     *  - 进入：挂起高德巡航广播接收 → 暂停音乐/视频（仅播放中）→ 停止高德导航 → 收起浮窗；
+     *    导航/媒体不自动恢复，等同用户自己停止/暂停。
+     *  - 退出：只恢复巡航广播接收；导航/音乐保持停止/暂停状态。
+     */
+    private fun onCarPlayForegroundChanged(foreground: Boolean) {
+        if (isDestroyed || isFinishing) return
+        if (foreground) {
+            // 先挂起广播，避免停导航和切界面期间还触发巡航 TTS/卡片刷新
+            navInfoHost?.setCarPlayActive(true)
+            if (::videoHost.isInitialized) videoHost.pauseForCarPlay()
+            if (::musicHost.isInitialized) musicHost.pauseForCarPlay()
+            com.nui.launcher.nav.NavHost.stopNavigation(this, showToast = false)
+            if (::mapHost.isInitialized) {
+                mapHost.closeFloat()
+                mapHost.setDividerVisible(false)
+            }
+            Log.i("NUI.Main", "CarPlay 前台：停导航、暂停媒体、挂起巡航广播")
+        } else {
+            navInfoHost?.setCarPlayActive(false)
+            Log.i("NUI.Main", "CarPlay 退出前台：恢复巡航广播接收")
+        }
     }
 
     /** 语音助手状态变化：唤醒即收起悬浮地图，结束后恢复 */

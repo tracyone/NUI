@@ -140,7 +140,7 @@
 
     <!-- 语音助手唤醒感知（无障碍） -->
     <string name="voice_accessibility_label">NUI 语音感知</string>
-    <string name="voice_accessibility_desc">检测车机语音助手界面是否弹出：弹出时收起高德悬浮地图、暂停音乐，并读取语音界面上识别出的指令文字（仅用于执行导航、打开应用）。只读取车机语音助手（com.baidu.che.codriver）自己的窗口，不读取其它应用内容。</string>
+    <string name="voice_accessibility_desc">检测车机语音助手界面是否弹出：弹出时收起高德悬浮地图、暂停音乐，并读取语音界面上识别出的指令文字（仅用于执行导航、打开应用）；同时仅按包名检测 CarPlay 界面（com.humaxdigital.carplay）是否在前台，用于进入 CarPlay 时停止导航、暂停媒体并挂起/恢复巡航广播。只读取车机语音助手（com.baidu.che.codriver）窗口文字，不读取 CarPlay 及其它应用内容。</string>
     <string name="voice_hide_float_title">语音唤醒时隐藏悬浮地图</string>
     <string name="voice_hide_float_desc">语音助手弹出时收起高德浮窗，语音结束后自动恢复</string>
     <string name="voice_access_service_title">NUI 语音感知服务</string>

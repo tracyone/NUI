@@ -248,7 +248,7 @@ class VideoFullscreenActivity : Activity(), android.view.TextureView.SurfaceText
         }
     }
 
-    /** CarPlay 自动开关电前：全屏视频正在播放时暂停，保持进度并显示播放按钮，不自动恢复 */
+    /** CarPlay 进入前台/自动开关电前：全屏视频正在播放时暂停，保持进度并显示播放按钮，不自动恢复 */
     fun pauseForCarPlay() {
         val mp = mediaPlayer ?: return
         if (!prepared || !mp.isPlaying) return
@@ -257,7 +257,7 @@ class VideoFullscreenActivity : Activity(), android.view.TextureView.SurfaceText
         handler.removeCallbacks(autoHideRunnable)
         controlsVisible = true
         binding.videoFullscreenControls.visibility = View.VISIBLE
-        Log.i(TAG, "CarPlay 自动开关电：暂停全屏视频")
+        Log.i(TAG, "CarPlay 进入前台：暂停全屏视频")
     }
 
     private fun togglePlay() {

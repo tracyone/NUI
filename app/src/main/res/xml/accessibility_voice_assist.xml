@@ -2,7 +2,7 @@
 <!--
     语音助手感知：监听窗口变化（包名/类名）判断语音界面是否弹出，并读取语音界面上的文字
     （车机语音助手会把识别结果显示在自己的界面里），用于执行"导航到…""打开…"这类指令。
-    只读语音助手包名 com.baidu.che.codriver 的窗口，不读其它应用内容。
+    只读语音助手包名 com.baidu.che.codriver 的窗口文字；CarPlay 仅按窗口包名 com.humaxdigital.carplay 判断是否在前台，不读其内容。
     notificationTimeout 取 100ms，保证语音窗口一出现就能收到事件，尽快让悬浮地图让位。
 -->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"

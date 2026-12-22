@@ -20,6 +20,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.nui.launcher.BuildConfig
+import com.nui.launcher.car.CarPlaySession
 import com.nui.launcher.R
 import com.nui.launcher.voice.NuiTts
 import org.json.JSONArray
@@ -119,6 +120,11 @@ class NavInfoHost(
     private enum class Mode { NONE, NAVI, CRUISE }
     private var mode = Mode.NONE
     private var currentPage = 1   // 启动后默认落在桌面页（page=1）
+    /** 高德广播接收器是否已注册（CarPlay 前台时注销，回 NUI 时重新注册） */
+    private var receiverRegistered = false
+    /** CarPlay 界面在前台：暂停接收高德巡航广播，避免红绿灯/限速等 TTS 与卡片刷新 */
+    private var carPlayActive = false
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
 
     // ==================== 疲劳驾驶提醒 ====================
     // 进入导航/巡航（驾驶态）开始计时：连续 90 分钟语音提醒注意休息，
@@ -205,18 +211,68 @@ class NavInfoHost(
         refs.clear()
         refs.add(Refs(overlay, 1))
         tts = NuiTts(context)
-        context.registerReceiver(receiver, IntentFilter(ACTION_SEND))
-        val h = android.os.Handler(android.os.Looper.getMainLooper())
+        carPlayActive = CarPlaySession.isForeground
+        if (carPlayActive) {
+            // CarPlay 已在前台：不注册广播接收器，并保持高德巡航静音，避免高德自己播报巡航提示
+            setAmapCruiseMute(true)
+        } else {
+            registerNavReceiver()
+        }
         // 启动 2s 后主动查询：12404 导航状态 + 13030 昼夜模式，结果都通过 10019 返回
-        h.postDelayed({
-            queryNavState()
-            queryDayNight()
+        mainHandler.postDelayed({
+            if (!carPlayActive) {
+                queryNavState()
+                queryDayNight()
+            }
         }, 2000L)
         // 昼夜外观周期轮询兜底：高德车机版会随位置/时间动态切换昼夜外观（进隧道、日出日落等），
         // 被动广播（10019 37/38）可能漏发或时机错过（如启动时高德未运行），周期性主动查询保证
         // FOLLOW_MAP 持续跟随。13030 查询轻量，60s 一次无压力。
-        h.postDelayed(dayNightPoller, DAY_NIGHT_POLL_MS)
-        Log.i(TAG, "导航/巡航信息显示已启动（卡片数=${refs.size}）")
+        mainHandler.postDelayed(dayNightPoller, DAY_NIGHT_POLL_MS)
+        Log.i(TAG, "导航/巡航信息显示已启动（卡片数=${refs.size}，carPlay=$carPlayActive）")
+    }
+
+    private fun registerNavReceiver() {
+        if (receiverRegistered) return
+        context.registerReceiver(receiver, IntentFilter(ACTION_SEND))
+        receiverRegistered = true
+    }
+
+    private fun unregisterNavReceiver() {
+        if (!receiverRegistered) return
+        runCatching { context.unregisterReceiver(receiver) }
+        receiverRegistered = false
+    }
+
+    /**
+     * CarPlay 界面进入/退出前台。
+     *
+     * 进入时注销高德广播接收器（不再处理 10019/10001/60073/13011 的巡航卡片与 TTS），
+     * 同时主动发送 10047 让高德自身巡航播报保持静音（否则 NUI 不收广播后无人再发静音，
+     * 高德原生巡航语音可能在 CarPlay 期间冒出来）。退出时重新注册并主动查询一次状态；
+     * 导航/音乐不在这里恢复，由用户自己操作。
+     */
+    fun setCarPlayActive(active: Boolean) {
+        if (carPlayActive == active) return
+        carPlayActive = active
+        if (active) {
+            unregisterNavReceiver()
+            stopDataWatchdog()
+            lightHideHandler.removeCallbacks(lightHideRunnable)
+            pendingLights.clear()
+            tts?.stop()
+            setAmapCruiseMute(true)
+            Log.i(TAG, "CarPlay 前台：停止接收高德广播，巡航语音暂停")
+        } else {
+            registerNavReceiver()
+            // 进入 CarPlay 时强制发过静音；回到 NUI 时只有仍在巡航才继续静音（NUI 自己播报），
+            // 其余情况恢复高德原始巡航语音。
+            if (mode != Mode.CRUISE) setAmapCruiseMute(false)
+            if (mode != Mode.NONE) resetDataWatchdog()
+            queryNavState()
+            queryDayNight()
+            Log.i(TAG, "回到 NUI：恢复接收高德广播，当前模式=${mode.name}")
+        }
     }
 
     /** 附加红绿灯条（该块负责渲染胶囊；桌面巡航卡不再显示同一组灯）。
@@ -272,9 +328,8 @@ class NavInfoHost(
     /** 周期查询高德昼夜外观（13030），保证 FOLLOW_MAP 持续跟随高德外观变化 */
     private val dayNightPoller = object : Runnable {
         override fun run() {
-            queryDayNight()
-            android.os.Handler(android.os.Looper.getMainLooper())
-                .postDelayed(this, DAY_NIGHT_POLL_MS)
+            if (!carPlayActive) queryDayNight()
+            mainHandler.postDelayed(this, DAY_NIGHT_POLL_MS)
         }
     }
 
@@ -330,7 +385,9 @@ class NavInfoHost(
 
     fun stop() {
         stopDataWatchdog()
-        runCatching { context.unregisterReceiver(receiver) }
+        mainHandler.removeCallbacks(dayNightPoller)
+        mainHandler.removeCallbacksAndMessages(null)
+        unregisterNavReceiver()
         tts = null
         Log.i(TAG, "导航/巡航信息显示已停止")
     }
@@ -452,6 +509,10 @@ class NavInfoHost(
     }
 
     private fun speakFatigueRemind() {
+        if (carPlayActive) {
+            Log.i(TAG, "CarPlay 前台：跳过 NUI 疲劳提醒")
+            return
+        }
         Log.i(TAG, "疲劳提醒：已连续驾驶 ${FATIGUE_FIRST_MS / 60000} 分钟，语音提醒注意休息")
         runCatching {
             NuiTts(context).speak("主人，您已连续驾驶一个半小时，请注意休息")
@@ -667,6 +728,7 @@ class NavInfoHost(
 
     /** "登"一声通过提示音（ToneGenerator 短促滴声，不占用 TTS 队列） */
     private fun playDing() {
+        if (carPlayActive) return
         runCatching {
             val tg = ToneGenerator(AudioManager.STREAM_MUSIC, 85)
             tg.startTone(ToneGenerator.TONE_PROP_BEEP2, 200)

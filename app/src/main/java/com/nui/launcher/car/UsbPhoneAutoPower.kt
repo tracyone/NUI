@@ -8,13 +8,10 @@ import android.hardware.usb.UsbConstants
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import java.io.File
 import java.lang.reflect.Method
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
@@ -22,8 +19,7 @@ import java.util.concurrent.TimeUnit
 /**
  * CarPlay 自动开关电：NUI 启动后首次检测到手机接入，
  * 且 sys.usb.config / sys.usb.state 稳定处于 carplay_connect 1.2 秒后，
- * 先暂停 NUI 音乐/视频、结束高德导航并收起悬浮地图，再执行一次 USB 断电→上电；
- * 成功后本进程不再触发。
+ * 执行一次 USB 断电→上电；成功后本进程不再触发。
  *
  * 车机在 CarPlay 模式下是 USB device（gadget），UsbManager host 设备列表通常为空，
  * 因此同时参考 UsbManager / attach 广播、UDC 状态以及 sys.usb.* 属性。
@@ -58,8 +54,6 @@ object UsbPhoneAutoPower {
 
     private var sysPropGet: Method? = null
     private var appContext: Context? = null
-    @Volatile private var beforeCycleAction: (() -> Unit)? = null
-    private val mainHandler = Handler(Looper.getMainLooper())
     private var pollFuture: ScheduledFuture<*>? = null
     private var receiverRegistered = false
 
@@ -69,15 +63,6 @@ object UsbPhoneAutoPower {
 
     fun isEnabled(ctx: Context): Boolean =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ENABLED, false)
-
-    /** 执行 USB 开关电前的前置动作（主线程执行，用于暂停音乐/视频、停导航、收浮窗） */
-    fun setBeforeCycleAction(action: (() -> Unit)?) {
-        beforeCycleAction = action
-    }
-
-    fun clearBeforeCycleAction(action: () -> Unit) {
-        if (beforeCycleAction === action) beforeCycleAction = null
-    }
 
     fun setEnabled(ctx: Context, enabled: Boolean) {
         val app = ctx.applicationContext
@@ -272,7 +257,6 @@ object UsbPhoneAutoPower {
         Log.i(TAG, "开始 USB 断电重连：$reason")
         Thread {
             try {
-                runBeforeCycleAction()
                 if (CarProps.cycleUsbPower(ctx)) {
                     executed = true
                     Log.i(TAG, "USB 断电重连成功")
@@ -289,28 +273,6 @@ object UsbPhoneAutoPower {
             isDaemon = true
             name = "NUI.UsbAutoPower"
         }.start()
-    }
-
-    /** 主线程执行前置动作并等待完成（最多 1.5 秒），确保关电前已经暂停/停导航/收浮窗 */
-    private fun runBeforeCycleAction() {
-        val action = beforeCycleAction ?: return
-        val latch = CountDownLatch(1)
-        mainHandler.post {
-            try {
-                action()
-            } catch (t: Throwable) {
-                Log.w(TAG, "CarPlay 前置动作异常：${t.javaClass.simpleName}: ${t.message}")
-            } finally {
-                latch.countDown()
-            }
-        }
-        try {
-            if (!latch.await(1500L, TimeUnit.MILLISECONDS)) {
-                Log.w(TAG, "CarPlay 前置动作等待超时")
-            }
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
-        }
     }
 
     private fun findPhoneDevice(ctx: Context): UsbDevice? {
