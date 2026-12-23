@@ -73,6 +73,9 @@ class VoiceAssistService : AccessibilityService() {
     private var lastReadText = ""
     private var voiceMissingSince = 0L
 
+    /** 已识别到“打开夏天模式”，等语音助手界面退出后再用 TTS 播报确认 */
+    private var pendingSummerModeAnnounce = false
+
     private val endRunnable: Runnable = Runnable {
         if (!VoiceAssistBus.active) return@Runnable
         // 其它窗口事件经常插进来（高德的悬浮窗/地图刷新），先确认语音窗口是不是真的没了，
@@ -88,6 +91,16 @@ class VoiceAssistService : AccessibilityService() {
         voiceMissingSince = 0L
         lastReadText = ""
         VoiceAssistBus.setActive(false)
+        announceSummerModeIfPending()
+    }
+
+    /** 语音助手退出后再播报夏天模式确认，避免和语音助手自己的播报抢焦点 */
+    private fun announceSummerModeIfPending() {
+        if (!pendingSummerModeAnnounce) return
+        pendingSummerModeAnnounce = false
+        if (VoiceAssistBus.active) return
+        Log.i(TAG, "announce summer mode after voice exit")
+        NuiTts(applicationContext).speak("这就为您打开锁车散热功能")
     }
 
     /**
@@ -271,12 +284,19 @@ class VoiceAssistService : AccessibilityService() {
         lastCommandKey = key
         lastCommandAt = now
         Log.i(TAG, "command=$cmd text=${text.replace('\n', '|')}")
+        if (cmd is VoiceCommand.SummerMode) {
+            pendingSummerModeAnnounce = true
+        }
         val handled = VoiceAssistBus.dispatchCommand(cmd)
         if (!handled) {
             // 桌面 Activity 不在（例如导航中停在高德、桌面被回收）：服务兜底执行，
             // 否则指令解析出来了却没人动，用户表现为"导航中没法再发起导航"。
             Log.i(TAG, "no desktop listener, fallback execute: $cmd")
             VoiceCommandFallback.execute(this, cmd)
+        }
+        // 极端情况下识别完成时语音窗口已经结束，不再等 endRunnable，直接播确认
+        if (cmd is VoiceCommand.SummerMode && !VoiceAssistBus.active) {
+            announceSummerModeIfPending()
         }
         // 导航类（含结束导航）：抢在语音助手自己拉起地图之前，把它自己的界面关掉
         if (cmd is VoiceCommand.NaviHome || cmd is VoiceCommand.NaviCompany ||
