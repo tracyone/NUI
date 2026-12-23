@@ -103,9 +103,24 @@ class SettingsDialog(context: Context) : Dialog(context) {
     private lateinit var edGearVoiceD: EditText
     private lateinit var edGearVoiceN: EditText
     private lateinit var edGearVoiceR: EditText
+    private lateinit var tvGearAudioP: TextView
+    private lateinit var tvGearAudioD: TextView
+    private lateinit var tvGearAudioN: TextView
+    private lateinit var tvGearAudioR: TextView
     private lateinit var tvAutoHoldVoiceStatus: TextView
     private lateinit var edAutoHoldVoiceText: EditText
+    private lateinit var tvAutoHoldAudio: TextView
+
+    private data class DoorVoiceViews(
+        val id: String,
+        val label: TextView,
+        val edit: EditText,
+        val selector: TextView
+    )
+    private val doorVoiceViews = mutableListOf<DoorVoiceViews>()
     private var systemIdsLoading = false
+    /** 正在用代码回填车控语音输入框（避免触发 TextWatcher 把预置兜底文字写进用户配置） */
+    private var updatingCarVoiceUi = false
 
     /** 系统 TTS 男声可用性：null=引擎未就绪（未知），false=不支持（置灰），true=支持 */
     private var voiceMaleSupported: Boolean? = null
@@ -210,19 +225,66 @@ class SettingsDialog(context: Context) : Dialog(context) {
         edGearVoiceR = bindGearVoiceField(R.id.edGearVoiceR, "R")
         tvAutoHoldVoiceStatus = findViewById(R.id.tvAutoHoldVoiceStatus)
         edAutoHoldVoiceText = findViewById(R.id.edAutoHoldVoiceText)
+        tvGearAudioP = findViewById(R.id.tvGearAudioP)
+        tvGearAudioD = findViewById(R.id.tvGearAudioD)
+        tvGearAudioN = findViewById(R.id.tvGearAudioN)
+        tvGearAudioR = findViewById(R.id.tvGearAudioR)
+        tvAutoHoldAudio = findViewById(R.id.tvAutoHoldAudio)
         bindAutoHoldVoiceField()
+        setupGearAudioSelector(tvGearAudioP, "P")
+        setupGearAudioSelector(tvGearAudioD, "D")
+        setupGearAudioSelector(tvGearAudioN, "N")
+        setupGearAudioSelector(tvGearAudioR, "R")
+        setupAutoHoldAudioSelector(tvAutoHoldAudio)
+        for (id in CarStateVoice.DOOR_VOICE_IDS) {
+            val label = findViewByTag("door_label_$id") as? TextView ?: continue
+            val et = findViewByTag("door_edit_$id") as? EditText ?: continue
+            val selector = findViewByTag("door_audio_$id") as? TextView ?: continue
+            bindDoorVoiceField(et, id)
+            setupDoorAudioSelector(selector, id)
+            doorVoiceViews += DoorVoiceViews(id, label, et, selector)
+        }
+        findViewById<View>(R.id.tvVoiceModeTts).setOnClickListener {
+            selectVoiceMode(CarStateVoice.VOICE_MODE_TTS)
+        }
+        findViewById<View>(R.id.tvVoiceModeAudio).setOnClickListener {
+            selectVoiceMode(CarStateVoice.VOICE_MODE_AUDIO)
+        }
+        findViewById<View>(R.id.tvVoiceModeOff).setOnClickListener {
+            selectVoiceMode(CarStateVoice.VOICE_MODE_OFF)
+        }
         findViewById<View>(R.id.btnResetGearVoice).setOnClickListener {
+            val appCtx = context.applicationContext
             edGearVoiceP.setText(CarStateVoice.defaultGearVoiceText("P"))
             edGearVoiceD.setText(CarStateVoice.defaultGearVoiceText("D"))
             edGearVoiceN.setText(CarStateVoice.defaultGearVoiceText("N"))
             edGearVoiceR.setText(CarStateVoice.defaultGearVoiceText("R"))
+            for (gear in listOf("P", "D", "N", "R")) {
+                CarStateVoice.clearGearCustomAudio(appCtx, gear)
+            }
+            applyCarVoiceAvailability()
             android.widget.Toast.makeText(
                 context, context.getString(R.string.gear_voice_reset_done),
                 android.widget.Toast.LENGTH_SHORT
             ).show()
         }
+        (findViewByTag("door_reset") as? TextView)?.setOnClickListener {
+            val appCtx = context.applicationContext
+            for (f in doorVoiceViews) {
+                f.edit.setText(CarStateVoice.defaultDoorVoiceText(f.id))
+                CarStateVoice.clearDoorCustomAudio(appCtx, f.id)
+            }
+            applyCarVoiceAvailability()
+            android.widget.Toast.makeText(
+                context, context.getString(R.string.door_voice_reset_done),
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+        }
         findViewById<View>(R.id.btnResetAutoHoldVoice).setOnClickListener {
+            val appCtx = context.applicationContext
             edAutoHoldVoiceText.setText(CarStateVoice.DEFAULT_AUTO_HOLD_VOICE_TEXT)
+            CarStateVoice.clearAutoHoldCustomAudio(appCtx)
+            applyCarVoiceAvailability()
             android.widget.Toast.makeText(
                 context, context.getString(R.string.auto_hold_voice_reset_done),
                 android.widget.Toast.LENGTH_SHORT
@@ -908,9 +970,187 @@ class SettingsDialog(context: Context) : Dialog(context) {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: android.text.Editable?) {
+                if (updatingCarVoiceUi) return
                 CarStateVoice.setAutoHoldVoiceText(appCtx, s?.toString().orEmpty())
             }
         })
+    }
+
+    private fun selectVoiceMode(mode: String) {
+        CarStateVoice.setVoiceMode(context.applicationContext, mode)
+        renderCarVoiceMode()
+        applyCarVoiceAvailability()
+    }
+
+    /** 播报方式三选一：高亮当前项（✓ + accent 色） */
+    private fun renderCarVoiceMode() {
+        val p = UiTheme.settingsPalette(UiTheme.isDark(context))
+        val mode = CarStateVoice.voiceMode(context.applicationContext)
+        fun style(id: Int, selected: Boolean, textRes: Int) {
+            val tv = findViewById<TextView>(id) ?: return
+            tv.text = if (selected) "✓ " + context.getString(textRes) else context.getString(textRes)
+            tv.setTextColor(if (selected) p.accent else p.label)
+        }
+        style(R.id.tvVoiceModeTts, mode == CarStateVoice.VOICE_MODE_TTS, R.string.voice_mode_tts)
+        style(R.id.tvVoiceModeAudio, mode == CarStateVoice.VOICE_MODE_AUDIO, R.string.voice_mode_audio)
+        style(R.id.tvVoiceModeOff, mode == CarStateVoice.VOICE_MODE_OFF, R.string.voice_mode_off)
+        findViewById<TextView>(R.id.tvVoiceModeTitle)?.setTextColor(p.label)
+        findViewById<TextView>(R.id.tvVoiceModeHint)?.setTextColor(p.value)
+    }
+
+    /** 解包 Dialog 的 ContextThemeWrapper，取到宿主 Activity */
+    private fun hostActivity(): com.nui.launcher.MainActivity? {
+        var c: Context = context
+        while (true) {
+            if (c is com.nui.launcher.MainActivity) return c
+            val base = (c as? android.content.ContextWrapper)?.baseContext ?: return null
+            if (base === c) return null
+            c = base
+        }
+    }
+
+    private fun setupGearAudioSelector(tv: TextView, gear: String) {
+        tv.setOnClickListener {
+            val act = hostActivity() ?: return@setOnClickListener
+            act.pickVoiceAudioFile { uri, name ->
+                if (uri != null) {
+                    CarStateVoice.setGearCustomAudio(context.applicationContext, gear, uri.toString(), name)
+                    if (isShowing) applyCarVoiceAvailability()
+                }
+            }
+        }
+    }
+
+    private fun setupAutoHoldAudioSelector(tv: TextView) {
+        tv.setOnClickListener {
+            val act = hostActivity() ?: return@setOnClickListener
+            act.pickVoiceAudioFile { uri, name ->
+                if (uri != null) {
+                    CarStateVoice.setAutoHoldCustomAudio(context.applicationContext, uri.toString(), name)
+                    if (isShowing) applyCarVoiceAvailability()
+                }
+            }
+        }
+    }
+
+    private fun findViewByTag(tag: String): View? =
+        findViewById<View>(R.id.settingsRoot)?.findViewWithTag(tag)
+
+    private fun setupDoorAudioSelector(tv: TextView, id: String) {
+        tv.setOnClickListener {
+            val act = hostActivity() ?: return@setOnClickListener
+            act.pickVoiceAudioFile { uri, name ->
+                if (uri != null) {
+                    CarStateVoice.setDoorCustomAudio(context.applicationContext, id, uri.toString(), name)
+                    if (isShowing) applyCarVoiceAvailability()
+                }
+            }
+        }
+    }
+
+    /**
+     * 车控播报输入状态：
+     * - 语音引擎模式且引擎可用/检测中：显示可编辑文字框；
+     * - 预置音频模式，或语音引擎不可用自动降级：显示可点击的音频选择框（浏览框）；
+     * - 关闭：显示置灰的“已关闭”选择框。
+     */
+    private fun applyCarVoiceAvailability() {
+        if (!::edGearVoiceP.isInitialized || !::tvGearAudioP.isInitialized) return
+        val appCtx = context.applicationContext
+        val mode = CarStateVoice.voiceMode(appCtx)
+        val ttsAvailable = NuiTts(appCtx).isSystemAvailable()
+        val useAudio = mode == CarStateVoice.VOICE_MODE_AUDIO ||
+            (mode == CarStateVoice.VOICE_MODE_TTS && ttsAvailable == false)
+        val off = mode == CarStateVoice.VOICE_MODE_OFF
+        val gearFields = listOf(
+            Triple("P", edGearVoiceP, tvGearAudioP),
+            Triple("D", edGearVoiceD, tvGearAudioD),
+            Triple("N", edGearVoiceN, tvGearAudioN),
+            Triple("R", edGearVoiceR, tvGearAudioR)
+        )
+        updatingCarVoiceUi = true
+        try {
+            for ((gear, et, selector) in gearFields) {
+                val want = CarStateVoice.gearVoiceText(appCtx, gear)
+                if (et.text.toString() != want) et.setText(want)
+                et.visibility = if (!useAudio && !off) View.VISIBLE else View.GONE
+                et.isEnabled = !useAudio && !off
+                et.alpha = 1f
+                selector.visibility = if (useAudio || off) View.VISIBLE else View.GONE
+                selector.isEnabled = useAudio
+                selector.alpha = if (off) 0.55f else 1f
+                selector.text = when {
+                    off -> context.getString(R.string.voice_audio_closed)
+                    useAudio -> context.getString(
+                        R.string.voice_audio_dropdown,
+                        CarStateVoice.gearAudioLabel(appCtx, gear)
+                    )
+                    else -> ""
+                }
+            }
+            for (f in doorVoiceViews) {
+                val want = CarStateVoice.doorVoiceText(appCtx, f.id)
+                if (f.edit.text.toString() != want) f.edit.setText(want)
+                f.edit.visibility = if (!useAudio && !off) View.VISIBLE else View.GONE
+                f.edit.isEnabled = !useAudio && !off
+                f.edit.alpha = 1f
+                f.selector.visibility = if (useAudio || off) View.VISIBLE else View.GONE
+                f.selector.isEnabled = useAudio
+                f.selector.alpha = if (off) 0.55f else 1f
+                f.selector.text = when {
+                    off -> context.getString(R.string.voice_audio_closed)
+                    useAudio -> context.getString(
+                        R.string.voice_audio_dropdown,
+                        CarStateVoice.doorAudioLabel(appCtx, f.id)
+                    )
+                    else -> ""
+                }
+            }
+            val holdWant = CarStateVoice.autoHoldVoiceText(appCtx)
+            if (edAutoHoldVoiceText.text.toString() != holdWant) {
+                edAutoHoldVoiceText.setText(holdWant)
+            }
+            edAutoHoldVoiceText.visibility = if (!useAudio && !off) View.VISIBLE else View.GONE
+            edAutoHoldVoiceText.isEnabled = !useAudio && !off
+            edAutoHoldVoiceText.alpha = 1f
+            tvAutoHoldAudio.visibility = if (useAudio || off) View.VISIBLE else View.GONE
+            tvAutoHoldAudio.isEnabled = useAudio
+            tvAutoHoldAudio.alpha = if (off) 0.55f else 1f
+            tvAutoHoldAudio.text = when {
+                off -> context.getString(R.string.voice_audio_closed)
+                useAudio -> context.getString(
+                    R.string.voice_audio_dropdown,
+                    CarStateVoice.autoHoldAudioLabel(appCtx)
+                )
+                else -> ""
+            }
+            val gearHint = when {
+                off -> R.string.gear_voice_off_hint
+                useAudio && mode == CarStateVoice.VOICE_MODE_TTS && ttsAvailable == false ->
+                    R.string.gear_voice_fallback_hint
+                useAudio -> R.string.gear_voice_audio_hint
+                else -> R.string.gear_voice_hint
+            }
+            val doorHint = when {
+                off -> R.string.door_voice_off_hint
+                useAudio && mode == CarStateVoice.VOICE_MODE_TTS && ttsAvailable == false ->
+                    R.string.door_voice_fallback_hint
+                useAudio -> R.string.door_voice_audio_hint
+                else -> R.string.door_voice_hint
+            }
+            val holdHint = when {
+                off -> R.string.auto_hold_voice_off_hint
+                useAudio && mode == CarStateVoice.VOICE_MODE_TTS && ttsAvailable == false ->
+                    R.string.auto_hold_voice_fallback_hint
+                useAudio -> R.string.auto_hold_voice_audio_hint
+                else -> R.string.auto_hold_voice_hint
+            }
+            findViewById<TextView>(R.id.tvGearVoiceHint)?.text = context.getString(gearHint)
+            (findViewByTag("door_hint") as? TextView)?.text = context.getString(doorHint)
+            findViewById<TextView>(R.id.tvAutoHoldVoiceHint)?.text = context.getString(holdHint)
+        } finally {
+            updatingCarVoiceUi = false
+        }
     }
 
     private fun updateAutoHoldVoiceStatus() {
@@ -931,10 +1171,25 @@ class SettingsDialog(context: Context) : Dialog(context) {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: android.text.Editable?) {
+                if (updatingCarVoiceUi) return
                 CarStateVoice.setGearVoiceText(appCtx, gear, s?.toString().orEmpty())
             }
         })
         return et
+    }
+
+    /** 车门语音文字输入框：加载已保存值，编辑即保存（清空即不播报） */
+    private fun bindDoorVoiceField(et: EditText, id: String) {
+        val appCtx = context.applicationContext
+        et.setText(CarStateVoice.doorVoiceText(appCtx, id))
+        et.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: android.text.Editable?) {
+                if (updatingCarVoiceUi) return
+                CarStateVoice.setDoorVoiceText(appCtx, id, s?.toString().orEmpty())
+            }
+        })
     }
 
     private fun updateAutoCloseWindowsStatus() {
@@ -1117,6 +1372,7 @@ class SettingsDialog(context: Context) : Dialog(context) {
         findViewById<TextView>(R.id.btnResetAutoHoldVoice).setTextColor(p.value)
         findViewById<TextView>(R.id.groupTitleGearVoice).setTextColor(p.label)
         findViewById<TextView>(R.id.tvGearVoiceHint).setTextColor(p.value)
+        renderCarVoiceMode()
         for (labelId in listOf(
             R.id.tvGearVoicePLabel, R.id.tvGearVoiceDLabel,
             R.id.tvGearVoiceNLabel, R.id.tvGearVoiceRLabel
@@ -1125,12 +1381,28 @@ class SettingsDialog(context: Context) : Dialog(context) {
             et.setTextColor(p.label)
             et.background = editBg
         }
+        for (tv in listOf(tvGearAudioP, tvGearAudioD, tvGearAudioN, tvGearAudioR)) {
+            tv.setTextColor(p.label)
+            tv.background = editBg
+        }
         findViewById<TextView>(R.id.tvAutoHoldVoiceLabel).setTextColor(p.label)
         tvAutoHoldVoiceStatus.setTextColor(p.value)
         findViewById<TextView>(R.id.tvAutoHoldVoiceTextLabel).setTextColor(p.label)
         findViewById<TextView>(R.id.tvAutoHoldVoiceHint).setTextColor(p.value)
         edAutoHoldVoiceText.setTextColor(p.label)
         edAutoHoldVoiceText.background = editBg
+        tvAutoHoldAudio.setTextColor(p.label)
+        tvAutoHoldAudio.background = editBg
+        (findViewByTag("door_reset") as? TextView)?.setTextColor(p.value)
+        (findViewByTag("door_title") as? TextView)?.setTextColor(p.label)
+        (findViewByTag("door_hint") as? TextView)?.setTextColor(p.value)
+        for (f in doorVoiceViews) {
+            f.label.setTextColor(p.label)
+            f.edit.setTextColor(p.label)
+            f.edit.background = editBg
+            f.selector.setTextColor(p.label)
+            f.selector.background = editBg
+        }
         // 关于
         findViewById<TextView>(R.id.groupTitleAbout).setTextColor(p.value)
         findViewById<View>(R.id.dividerAbout).setBackgroundColor(p.divider)
@@ -1298,6 +1570,7 @@ class SettingsDialog(context: Context) : Dialog(context) {
     private fun refreshVoiceSupport() {
         val available = NuiTts(context).isSystemAvailable()
         voiceSystemAvailable = available
+        applyCarVoiceAvailability()
         val optFemale = findViewById<View>(R.id.optVoiceFemale)
         val tvFemale = findViewById<TextView>(R.id.tvOptVoiceFemale)
         val optMale = findViewById<View>(R.id.optVoiceMale)

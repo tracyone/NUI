@@ -829,6 +829,91 @@
                 android:layout_marginTop="8dp"
                 android:background="@color/settings_divider" />
 
+            <!-- 车控播报方式：语音引擎 / 预置音频 / 关闭 -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:orientation="vertical">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="56dp"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical"
+                    android:paddingStart="8dp"
+                    android:paddingEnd="8dp">
+
+                    <TextView
+                        android:id="@+id/tvVoiceModeTitle"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="@string/voice_mode_title"
+                        android:textColor="@color/settings_label"
+                        android:textSize="17sp" />
+
+                    <TextView
+                        android:id="@+id/tvVoiceModeTts"
+                        android:layout_width="wrap_content"
+                        android:layout_height="40dp"
+                        android:background="@drawable/bg_settings_row_ripple"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center_vertical"
+                        android:paddingStart="10dp"
+                        android:paddingEnd="10dp"
+                        android:text="@string/voice_mode_tts"
+                        android:textColor="@color/settings_label"
+                        android:textSize="15sp" />
+
+                    <TextView
+                        android:id="@+id/tvVoiceModeAudio"
+                        android:layout_width="wrap_content"
+                        android:layout_height="40dp"
+                        android:background="@drawable/bg_settings_row_ripple"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center_vertical"
+                        android:paddingStart="10dp"
+                        android:paddingEnd="10dp"
+                        android:text="@string/voice_mode_audio"
+                        android:textColor="@color/settings_label"
+                        android:textSize="15sp" />
+
+                    <TextView
+                        android:id="@+id/tvVoiceModeOff"
+                        android:layout_width="wrap_content"
+                        android:layout_height="40dp"
+                        android:background="@drawable/bg_settings_row_ripple"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center_vertical"
+                        android:paddingStart="10dp"
+                        android:paddingEnd="10dp"
+                        android:text="@string/voice_mode_off"
+                        android:textColor="@color/settings_label"
+                        android:textSize="15sp" />
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/tvVoiceModeHint"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:paddingStart="8dp"
+                    android:paddingEnd="8dp"
+                    android:paddingBottom="4dp"
+                    android:text="@string/voice_mode_hint"
+                    android:textColor="@color/settings_value"
+                    android:textSize="13sp" />
+            </LinearLayout>
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_marginTop="8dp"
+                android:background="@color/settings_divider" />
+
             <!-- 档位语音文字：留空不播报 -->
             <LinearLayout
                 android:layout_width="match_parent"
@@ -902,6 +987,23 @@
                     android:singleLine="true"
                     android:textColor="@color/settings_label"
                     android:textSize="15sp" />
+
+                <TextView
+                    android:id="@+id/tvGearAudioP"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_settings_edit"
+                    android:clickable="true"
+                    android:ellipsize="end"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp"
+                    android:singleLine="true"
+                    android:textColor="@color/settings_label"
+                    android:textSize="15sp"
+                    android:visibility="gone" />
             </LinearLayout>
 
             <LinearLayout
@@ -934,6 +1036,23 @@
                     android:singleLine="true"
                     android:textColor="@color/settings_label"
                     android:textSize="15sp" />
+
+                <TextView
+                    android:id="@+id/tvGearAudioD"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_settings_edit"
+                    android:clickable="true"
+                    android:ellipsize="end"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp"
+                    android:singleLine="true"
+                    android:textColor="@color/settings_label"
+                    android:textSize="15sp"
+                    android:visibility="gone" />
             </LinearLayout>
 
             <LinearLayout
@@ -966,6 +1085,23 @@
                     android:singleLine="true"
                     android:textColor="@color/settings_label"
                     android:textSize="15sp" />
+
+                <TextView
+                    android:id="@+id/tvGearAudioN"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_settings_edit"
+                    android:clickable="true"
+                    android:ellipsize="end"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp"
+                    android:singleLine="true"
+                    android:textColor="@color/settings_label"
+                    android:textSize="15sp"
+                    android:visibility="gone" />
             </LinearLayout>
 
             <LinearLayout
@@ -998,6 +1134,456 @@
                     android:singleLine="true"
                     android:textColor="@color/settings_label"
                     android:textSize="15sp" />
+
+                <TextView
+                    android:id="@+id/tvGearAudioR"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_settings_edit"
+                    android:clickable="true"
+                    android:ellipsize="end"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp"
+                    android:singleLine="true"
+                    android:textColor="@color/settings_label"
+                    android:textSize="15sp"
+                    android:visibility="gone" />
+            </LinearLayout>
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_marginTop="8dp"
+                android:background="@color/settings_divider" />
+
+            <!-- 车门语音文字：留空不播报 -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:orientation="horizontal"
+                android:gravity="center_vertical">
+
+                <TextView
+                    android:tag="door_title"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@string/door_voice_title"
+                    android:textColor="@color/settings_label"
+                    android:textSize="15sp" />
+
+                <TextView
+                    android:tag="door_reset"
+                    android:layout_width="wrap_content"
+                    android:layout_height="40dp"
+                    android:background="@drawable/bg_settings_row_ripple"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:paddingStart="12dp"
+                    android:paddingEnd="8dp"
+                    android:text="@string/reset_default"
+                    android:textColor="@color/settings_value"
+                    android:textSize="14sp" />
+            </LinearLayout>
+
+            <TextView
+                android:tag="door_hint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp"
+                android:text="@string/door_voice_hint"
+                android:textColor="@color/settings_value"
+                android:textSize="13sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="52dp"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp">
+
+                <TextView
+                    android:tag="door_label_driver_open"
+                    android:layout_width="130dp"
+                    android:layout_height="wrap_content"
+                    android:text="@string/door_voice_driver_open_label"
+                    android:textColor="@color/settings_label"
+                    android:textSize="16sp" />
+
+                <EditText
+                    android:tag="door_edit_driver_open"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_settings_edit"
+                    android:importantForAutofill="no"
+                    android:inputType="text"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp"
+                    android:singleLine="true"
+                    android:textColor="@color/settings_label"
+                    android:textSize="15sp" />
+
+                <TextView
+                    android:tag="door_audio_driver_open"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_settings_edit"
+                    android:clickable="true"
+                    android:ellipsize="end"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp"
+                    android:singleLine="true"
+                    android:textColor="@color/settings_label"
+                    android:textSize="15sp"
+                    android:visibility="gone" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="52dp"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp">
+
+                <TextView
+                    android:tag="door_label_driver_close"
+                    android:layout_width="130dp"
+                    android:layout_height="wrap_content"
+                    android:text="@string/door_voice_driver_close_label"
+                    android:textColor="@color/settings_label"
+                    android:textSize="16sp" />
+
+                <EditText
+                    android:tag="door_edit_driver_close"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_settings_edit"
+                    android:importantForAutofill="no"
+                    android:inputType="text"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp"
+                    android:singleLine="true"
+                    android:textColor="@color/settings_label"
+                    android:textSize="15sp" />
+
+                <TextView
+                    android:tag="door_audio_driver_close"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_settings_edit"
+                    android:clickable="true"
+                    android:ellipsize="end"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp"
+                    android:singleLine="true"
+                    android:textColor="@color/settings_label"
+                    android:textSize="15sp"
+                    android:visibility="gone" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="52dp"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp">
+
+                <TextView
+                    android:tag="door_label_passenger_open"
+                    android:layout_width="130dp"
+                    android:layout_height="wrap_content"
+                    android:text="@string/door_voice_passenger_open_label"
+                    android:textColor="@color/settings_label"
+                    android:textSize="16sp" />
+
+                <EditText
+                    android:tag="door_edit_passenger_open"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_settings_edit"
+                    android:importantForAutofill="no"
+                    android:inputType="text"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp"
+                    android:singleLine="true"
+                    android:textColor="@color/settings_label"
+                    android:textSize="15sp" />
+
+                <TextView
+                    android:tag="door_audio_passenger_open"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_settings_edit"
+                    android:clickable="true"
+                    android:ellipsize="end"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp"
+                    android:singleLine="true"
+                    android:textColor="@color/settings_label"
+                    android:textSize="15sp"
+                    android:visibility="gone" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="52dp"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp">
+
+                <TextView
+                    android:tag="door_label_passenger_close"
+                    android:layout_width="130dp"
+                    android:layout_height="wrap_content"
+                    android:text="@string/door_voice_passenger_close_label"
+                    android:textColor="@color/settings_label"
+                    android:textSize="16sp" />
+
+                <EditText
+                    android:tag="door_edit_passenger_close"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_settings_edit"
+                    android:importantForAutofill="no"
+                    android:inputType="text"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp"
+                    android:singleLine="true"
+                    android:textColor="@color/settings_label"
+                    android:textSize="15sp" />
+
+                <TextView
+                    android:tag="door_audio_passenger_close"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_settings_edit"
+                    android:clickable="true"
+                    android:ellipsize="end"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp"
+                    android:singleLine="true"
+                    android:textColor="@color/settings_label"
+                    android:textSize="15sp"
+                    android:visibility="gone" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="52dp"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp">
+
+                <TextView
+                    android:tag="door_label_rear_left_open"
+                    android:layout_width="130dp"
+                    android:layout_height="wrap_content"
+                    android:text="@string/door_voice_rear_left_open_label"
+                    android:textColor="@color/settings_label"
+                    android:textSize="16sp" />
+
+                <EditText
+                    android:tag="door_edit_rear_left_open"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_settings_edit"
+                    android:importantForAutofill="no"
+                    android:inputType="text"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp"
+                    android:singleLine="true"
+                    android:textColor="@color/settings_label"
+                    android:textSize="15sp" />
+
+                <TextView
+                    android:tag="door_audio_rear_left_open"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_settings_edit"
+                    android:clickable="true"
+                    android:ellipsize="end"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp"
+                    android:singleLine="true"
+                    android:textColor="@color/settings_label"
+                    android:textSize="15sp"
+                    android:visibility="gone" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="52dp"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp">
+
+                <TextView
+                    android:tag="door_label_rear_left_close"
+                    android:layout_width="130dp"
+                    android:layout_height="wrap_content"
+                    android:text="@string/door_voice_rear_left_close_label"
+                    android:textColor="@color/settings_label"
+                    android:textSize="16sp" />
+
+                <EditText
+                    android:tag="door_edit_rear_left_close"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_settings_edit"
+                    android:importantForAutofill="no"
+                    android:inputType="text"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp"
+                    android:singleLine="true"
+                    android:textColor="@color/settings_label"
+                    android:textSize="15sp" />
+
+                <TextView
+                    android:tag="door_audio_rear_left_close"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_settings_edit"
+                    android:clickable="true"
+                    android:ellipsize="end"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp"
+                    android:singleLine="true"
+                    android:textColor="@color/settings_label"
+                    android:textSize="15sp"
+                    android:visibility="gone" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="52dp"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp">
+
+                <TextView
+                    android:tag="door_label_rear_right_open"
+                    android:layout_width="130dp"
+                    android:layout_height="wrap_content"
+                    android:text="@string/door_voice_rear_right_open_label"
+                    android:textColor="@color/settings_label"
+                    android:textSize="16sp" />
+
+                <EditText
+                    android:tag="door_edit_rear_right_open"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_settings_edit"
+                    android:importantForAutofill="no"
+                    android:inputType="text"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp"
+                    android:singleLine="true"
+                    android:textColor="@color/settings_label"
+                    android:textSize="15sp" />
+
+                <TextView
+                    android:tag="door_audio_rear_right_open"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_settings_edit"
+                    android:clickable="true"
+                    android:ellipsize="end"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp"
+                    android:singleLine="true"
+                    android:textColor="@color/settings_label"
+                    android:textSize="15sp"
+                    android:visibility="gone" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="52dp"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp">
+
+                <TextView
+                    android:tag="door_label_rear_right_close"
+                    android:layout_width="130dp"
+                    android:layout_height="wrap_content"
+                    android:text="@string/door_voice_rear_right_close_label"
+                    android:textColor="@color/settings_label"
+                    android:textSize="16sp" />
+
+                <EditText
+                    android:tag="door_edit_rear_right_close"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_settings_edit"
+                    android:importantForAutofill="no"
+                    android:inputType="text"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp"
+                    android:singleLine="true"
+                    android:textColor="@color/settings_label"
+                    android:textSize="15sp" />
+
+                <TextView
+                    android:tag="door_audio_rear_right_close"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_settings_edit"
+                    android:clickable="true"
+                    android:ellipsize="end"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp"
+                    android:singleLine="true"
+                    android:textColor="@color/settings_label"
+                    android:textSize="15sp"
+                    android:visibility="gone" />
             </LinearLayout>
 
             <View
@@ -1064,6 +1650,23 @@
                     android:singleLine="true"
                     android:textColor="@color/settings_label"
                     android:textSize="15sp" />
+
+                <TextView
+                    android:id="@+id/tvAutoHoldAudio"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_settings_edit"
+                    android:clickable="true"
+                    android:ellipsize="end"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp"
+                    android:singleLine="true"
+                    android:textColor="@color/settings_label"
+                    android:textSize="15sp"
+                    android:visibility="gone" />
 
                 <TextView
                     android:id="@+id/btnResetAutoHoldVoice"

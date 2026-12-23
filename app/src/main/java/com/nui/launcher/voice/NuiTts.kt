@@ -1,6 +1,7 @@
 package com.nui.launcher.voice
 
 import android.content.Context
+import android.media.MediaPlayer
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
@@ -31,6 +32,16 @@ class NuiTts(context: Context) {
 
     /** 合成并播放一段文本（后台线程，自动顶掉当前播报） */
     fun speak(text: String) = core.speak(text)
+
+    /** 合成并播放文本；系统引擎不可用/初始化失败/无中文语音包/speak 失败时执行 fallback */
+    fun speakOrFallback(text: String, fallback: () -> Unit) = core.speakOrFallback(text, fallback)
+
+    /** 系统引擎不可用时的兜底：播放内置音频资源（同时负责暂停/恢复音乐与 isSpeaking 状态） */
+    fun playFallbackAudio(resId: Int, label: String = "") = core.playFallbackAudio(resId, label)
+
+    /** 播放用户从本地文件选择的音频 URI；加载失败时回退到内置兜底音频 */
+    fun playCustomAudio(uri: String, label: String, fallbackRes: Int, fallbackLabel: String = "") =
+        core.playCustomAudio(uri, label, fallbackRes, fallbackLabel)
 
     /** 后台预热引擎：提前绑定系统 TTS 引擎，避免首次播报/点击时长时间等待 */
     fun warmUp() = core.warmUp()
@@ -92,6 +103,16 @@ private object NuiTtsCore {
     @Volatile
     private var sysPending: String? = null
 
+    /** 与 sysPending 对应的兜底回调：引擎初始化失败/无中文包/播报失败时调用 */
+    private var sysPendingFallback: (() -> Unit)? = null
+
+    /** 系统引擎是否真的可用中文（绑定成功但缺中文语音包也算不可用，走兜底） */
+    @Volatile
+    private var sysZhUsable = false
+
+    /** 正在播放的兜底音频 */
+    private var fallbackPlayer: MediaPlayer? = null
+
     /** pending 入队时刻：引擎绑定慢时，几秒前的旧话再播出来会驴唇不对马嘴
      *  （典型症状：地名导航时嘴里说的是上一次"正在发起回家的导航"），超时直接丢弃 */
     @Volatile
@@ -142,22 +163,41 @@ private object NuiTtsCore {
 
     // ---------- 对外接口 ----------
 
-    fun speak(text: String) {
-        Log.i(TAG, "speak: $text")
+    fun speak(text: String) = speakInternal(text, null)
+
+    fun speakOrFallback(text: String, fallback: () -> Unit) = speakInternal(text, fallback)
+
+    private fun speakInternal(text: String, fallback: (() -> Unit)?) {
+        Log.i(TAG, "speak: $text${if (fallback != null) " (with fallback)" else ""}")
+        // 新播报顶掉旧的兜底音频
+        mainHandler.post { releaseFallbackPlayer() }
+        if (sysInitFailed) {
+            fallback?.invoke()
+            return
+        }
         val t = sysTts
         if (t == null) {
             sysPending = text
+            sysPendingFallback = fallback
             sysPendingAt = SystemClock.elapsedRealtime()
             handler.post { initSystemTts() }
             return
         }
         if (!sysReady) {
             sysPending = text
+            sysPendingFallback = fallback
             sysPendingAt = SystemClock.elapsedRealtime()
             return
         }
         sysPending = null
-        speakWithSystem(t, text)
+        sysPendingFallback = null
+        if (!sysZhUsable) {
+            Log.w(TAG, "系统语音无中文语音包，改走兜底")
+            fallback?.invoke()
+            return
+        }
+        val ok = speakWithSystem(t, text)
+        if (!ok) fallback?.invoke()
     }
 
     /** 后台预热引擎：绑定系统 TTS 引擎（秒级） */
@@ -167,6 +207,7 @@ private object NuiTtsCore {
 
     fun stop() {
         runCatching { sysTts?.stop() }
+        releaseFallbackPlayer()
         cancelFinish()
         speakingUntil = 0L
         if (activeUttId != null) {
@@ -230,7 +271,10 @@ private object NuiTtsCore {
                     sysVoices = runCatching { t.voices.map { "${it.locale?.language ?: ""}|${it.name}" } }
                         .getOrNull().orEmpty()
                     Log.i(TAG, "系统语音就绪：${t.voice?.name} 可用语言=${langs?.map { it.toString() } ?: "null"} 中文=${!noZh} 声音数=${sysVoices?.size ?: 0}")
+                    // 慢引擎可能在 5 秒超时后才完成绑定，此时成功回调要恢复可用状态
+                    sysInitFailed = false
                     sysReady = true
+                    sysZhUsable = !noZh
                     applySystemVoice()
                     if (noZh && !noZhNotified) {
                         noZhNotified = true
@@ -238,25 +282,32 @@ private object NuiTtsCore {
                             NuiToast.show(appContext, "系统语音无中文语音包，无法播报", Toast.LENGTH_SHORT)
                         }
                     }
-                    sysPending?.let { p ->
-                        sysPending = null
+                    val pendingText = sysPending
+                    val pendingFallback = sysPendingFallback
+                    sysPending = null
+                    sysPendingFallback = null
+                    if (pendingText != null) {
                         val age = SystemClock.elapsedRealtime() - sysPendingAt
-                        if (age <= PENDING_TTL_MS) {
-                            speakWithSystem(t, p)
-                        } else {
-                            Log.w(TAG, "丢弃过期播报(${age}ms): $p")
+                        if (age > PENDING_TTL_MS) {
+                            Log.w(TAG, "丢弃过期播报(${age}ms): $pendingText")
+                        } else if (!sysZhUsable) {
+                            pendingFallback?.invoke()
+                        } else if (!speakWithSystem(t, pendingText)) {
+                            pendingFallback?.invoke()
                         }
                     }
                 } else {
                     Log.w(TAG, "系统语音初始化失败: $status")
                     sysInitFailed = true
                     notifyUnavailable()
+                    invokePendingFallback()
                 }
             }
         } catch (t0: Throwable) {
             Log.w(TAG, "系统语音创建异常: ${t0.message}")
             sysInitFailed = true
             notifyUnavailable()
+            invokePendingFallback()
             null
         }
         sysTts = created
@@ -267,6 +318,7 @@ private object NuiTtsCore {
                     Log.w(TAG, "系统语音引擎绑定超时")
                     sysInitFailed = true
                     notifyUnavailable()
+                    invokePendingFallback()
                 }
             }, BIND_TIMEOUT_MS)
         }
@@ -275,7 +327,8 @@ private object NuiTtsCore {
     /** 用已就绪的系统引擎直接播报。
      *  音乐暂停/恢复不依赖引擎回调：发声前按「暂停按钮」暂停，
      *  按估算（准备 2s + 每字 240ms + 1s）到点后按「播放按钮」恢复。 */
-    private fun speakWithSystem(t: TextToSpeech, text: String) {
+    private fun speakWithSystem(t: TextToSpeech, text: String): Boolean {
+        mainHandler.post { releaseFallbackPlayer() }
         val t0 = SystemClock.elapsedRealtime()
         val uttId = "nui_$t0"
         activeUttId = uttId
@@ -305,7 +358,14 @@ private object NuiTtsCore {
             @Deprecated("Deprecated in Java")
             override fun onError(id: String?) {}
         })
-        runCatching { t.speak(text, TextToSpeech.QUEUE_FLUSH, null, uttId) }
+        val result = runCatching { t.speak(text, TextToSpeech.QUEUE_FLUSH, null, uttId) }
+            .getOrDefault(TextToSpeech.ERROR)
+        if (result != TextToSpeech.SUCCESS) {
+            Log.w(TAG, "系统语音 speak 失败: $result text=$text")
+            finishSpeaking(uttId)
+            return false
+        }
+        return true
     }
 
     /** 语音时长估算：每字 240ms + 1s 尾部余量 */
@@ -324,11 +384,85 @@ private object NuiTtsCore {
         finishRunnable = null
     }
 
+    /** 内置音频兜底播放：与系统 TTS 共用音乐暂停/恢复与 isSpeaking 状态 */
+    fun playFallbackAudio(resId: Int, label: String) {
+        Log.i(TAG, "playFallbackAudio: $label res=$resId")
+        mainHandler.post {
+            val mp = if (resId != 0) runCatching { MediaPlayer.create(appContext, resId) }.getOrNull() else null
+            if (mp == null) {
+                Log.w(TAG, "兜底音频创建失败 res=$resId")
+                activeUttId?.let { finishSpeaking(it) }
+                return@post
+            }
+            startAudioPlayback(mp, label)
+        }
+    }
+
+    /** 播放用户选择的本地音频文件；失败时回退到内置兜底音频 */
+    fun playCustomAudio(uri: String, label: String, fallbackRes: Int, fallbackLabel: String) {
+        Log.i(TAG, "playCustomAudio: $label uri=$uri")
+        mainHandler.post {
+            val custom = runCatching { MediaPlayer.create(appContext, android.net.Uri.parse(uri)) }.getOrNull()
+            if (custom != null) {
+                startAudioPlayback(custom, label)
+                return@post
+            }
+            Log.w(TAG, "自定义音频创建失败 uri=$uri，回退 $fallbackLabel res=$fallbackRes")
+            val fb = if (fallbackRes != 0) runCatching { MediaPlayer.create(appContext, fallbackRes) }.getOrNull() else null
+            if (fb == null) {
+                activeUttId?.let { finishSpeaking(it) }
+                return@post
+            }
+            startAudioPlayback(fb, fallbackLabel)
+        }
+    }
+
+    /** 统一接管一次音频播放（内置或自定义） */
+    private fun startAudioPlayback(mp: MediaPlayer, label: String) {
+        releaseFallbackPlayer()
+        // 停掉可能正在进行的系统 TTS，避免叠加
+        runCatching { sysTts?.stop() }
+        cancelFinish()
+        val t0 = SystemClock.elapsedRealtime()
+        val dur = runCatching { mp.duration }.getOrDefault(0).let {
+            if (it > 0) it.toLong() else 3000L
+        }
+        val uttId = "nui_fallback_$t0"
+        activeUttId = uttId
+        MusicHost.ttsPauseHook?.invoke(true)
+        speakingUntil = t0 + dur + 250L
+        scheduleFinish(uttId, dur + 250L)
+        fallbackPlayer = mp
+        mp.setOnCompletionListener { finishSpeaking(uttId) }
+        mp.setOnErrorListener { _, _, _ ->
+            finishSpeaking(uttId)
+            true
+        }
+        if (!runCatching { mp.start() }.isSuccess) {
+            finishSpeaking(uttId)
+        }
+    }
+
+    private fun releaseFallbackPlayer() {
+        val mp = fallbackPlayer ?: return
+        fallbackPlayer = null
+        runCatching { mp.stop() }
+        runCatching { mp.release() }
+    }
+
+    private fun invokePendingFallback() {
+        val fb = sysPendingFallback
+        sysPending = null
+        sysPendingFallback = null
+        fb?.invoke()
+    }
+
     /** 结束一次播报：解冻歌词 + 恢复音乐（只有当前播报仍有效时才生效） */
     private fun finishSpeaking(uttId: String) {
         if (activeUttId != uttId) return
         cancelFinish()
         activeUttId = null
+        releaseFallbackPlayer()
         speakingUntil = 0L
         MusicHost.ttsPauseHook?.invoke(false)
     }

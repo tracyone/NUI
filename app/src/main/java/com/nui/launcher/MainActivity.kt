@@ -77,6 +77,9 @@ class MainActivity : AppCompatActivity() {
     /** 当前打开的桌面设置面板（选壁纸返回后刷新状态） */
     private var settingsDialog: com.nui.launcher.settings.SettingsDialog? = null
 
+    /** 车控音频文件选择回调（系统文件浏览器返回） */
+    private var pendingVoiceAudioPick: ((android.net.Uri?, String) -> Unit)? = null
+
     /**
      * 语音助手唤醒/结束：唤醒时把高德悬浮地图（含分割条、圆角遮罩）收起来，
      * 否则语音界面会被浮窗压住；语音结束后按原状态恢复。
@@ -345,6 +348,9 @@ class MainActivity : AppCompatActivity() {
         private const val RECIRC_FILL_INNER = 0xFF0A84FF.toInt()
         /** 外循环 / 读不到车机：车身填灰（成品图 ic_recirc_car_outer 已内置 #8D9098） */
         private const val RECIRC_FILL_IDLE = 0xFF8D9098.toInt()
+
+        /** 车控播报音频文件选择请求码 */
+        private const val REQ_VOICE_AUDIO_PICK = 0x4E41
 
         /** 语音命令进程级去重（见 lastVoiceCmdSt 注释） */
         private object St {
@@ -2189,7 +2195,6 @@ class MainActivity : AppCompatActivity() {
         } else {
             registerReceiver(packageChangeReceiver, packageFilter)
         }
-
         // 手机插入检测：CarPlay 自动 USB 断电重连（每个 NUI 进程最多执行一次）
         com.nui.launcher.car.UsbPhoneAutoPower.start(applicationContext)
 
@@ -2592,8 +2597,55 @@ class MainActivity : AppCompatActivity() {
         return super.dispatchKeyEvent(event)
     }
 
+    /** 打开系统文件浏览器选择音频文件（供桌面设置车控播报使用） */
+    fun pickVoiceAudioFile(onResult: (android.net.Uri?, String) -> Unit) {
+        pendingVoiceAudioPick = onResult
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "audio/*"
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        }
+        try {
+            startActivityForResult(intent, REQ_VOICE_AUDIO_PICK)
+        } catch (e: Exception) {
+            Log.w("NUI.Main", "无法打开音频文件选择器: ${e.message}")
+            pendingVoiceAudioPick = null
+            Toast.makeText(this, "未找到可用的文件浏览器", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun queryAudioDisplayName(uri: android.net.Uri): String {
+        var name: String? = null
+        runCatching {
+            contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { c ->
+                    if (c.moveToFirst()) {
+                        val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) name = c.getString(idx)
+                    }
+                }
+        }
+        return name?.takeIf { it.isNotBlank() }
+            ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+            ?: "自定义音频"
+    }
+
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_VOICE_AUDIO_PICK) {
+            val cb = pendingVoiceAudioPick
+            pendingVoiceAudioPick = null
+            val uri = if (resultCode == RESULT_OK) data?.data else null
+            if (uri != null) {
+                runCatching {
+                    contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }.onFailure { Log.w("NUI.Main", "takePersistableUriPermission failed: ${it.message}") }
+                cb?.invoke(uri, queryAudioDisplayName(uri))
+            } else {
+                cb?.invoke(null, "")
+            }
+            return
+        }
         wallpaper.onActivityResult(requestCode, resultCode, data)
         wallpaper.onMinusActivityResult(requestCode, resultCode, data)
         wallpaper.onMinusDirActivityResult(requestCode, resultCode, data)

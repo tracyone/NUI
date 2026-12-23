@@ -3,6 +3,7 @@ package com.nui.launcher.car
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
+import com.nui.launcher.R
 import com.nui.launcher.voice.NuiTts
 import java.lang.reflect.InvocationHandler
 import java.lang.reflect.Proxy
@@ -55,6 +56,21 @@ object CarStateVoice {
 
     private val DOOR_AREAS = listOf(AREA_DRIVER, AREA_PASSENGER, AREA_REAR_LEFT, AREA_REAR_RIGHT)
 
+    private val DOOR_ID_PREFIX = mapOf(
+        AREA_DRIVER to "driver",
+        AREA_PASSENGER to "passenger",
+        AREA_REAR_LEFT to "rear_left",
+        AREA_REAR_RIGHT to "rear_right"
+    )
+
+    /** 四个车门开关状态对应的语音配置 ID（顺序与设置页一致） */
+    val DOOR_VOICE_IDS: List<String> = listOf(
+        "driver_open", "driver_close",
+        "passenger_open", "passenger_close",
+        "rear_left_open", "rear_left_close",
+        "rear_right_open", "rear_right_close"
+    )
+
     private const val KEY_GEAR_VOICE_P = "gear_voice_text_p"
     private const val KEY_GEAR_VOICE_D = "gear_voice_text_d"
     private const val KEY_GEAR_VOICE_N = "gear_voice_text_n"
@@ -62,7 +78,66 @@ object CarStateVoice {
     private const val KEY_AUTO_HOLD_VOICE_ENABLED = "auto_hold_voice_enabled"
     private const val KEY_AUTO_HOLD_VOICE_TEXT = "auto_hold_voice_text"
 
+    // 播报方式
+    const val VOICE_MODE_TTS = "tts"
+    const val VOICE_MODE_AUDIO = "audio"
+    const val VOICE_MODE_OFF = "off"
+    private const val KEY_VOICE_MODE = "car_voice_mode"
+
+    // 档位 / AutoHold 自定义音频文件（用户通过系统文件浏览器选择，持久 URI 授权）
+    private const val KEY_GEAR_AUDIO_URI_P = "gear_audio_uri_p"
+    private const val KEY_GEAR_AUDIO_URI_D = "gear_audio_uri_d"
+    private const val KEY_GEAR_AUDIO_URI_N = "gear_audio_uri_n"
+    private const val KEY_GEAR_AUDIO_URI_R = "gear_audio_uri_r"
+    private const val KEY_GEAR_AUDIO_NAME_P = "gear_audio_name_p"
+    private const val KEY_GEAR_AUDIO_NAME_D = "gear_audio_name_d"
+    private const val KEY_GEAR_AUDIO_NAME_N = "gear_audio_name_n"
+    private const val KEY_GEAR_AUDIO_NAME_R = "gear_audio_name_r"
+    private const val KEY_AUTO_HOLD_AUDIO_URI = "auto_hold_audio_uri"
+    private const val KEY_AUTO_HOLD_AUDIO_NAME = "auto_hold_audio_name"
+
     const val DEFAULT_AUTO_HOLD_VOICE_TEXT = "自动驻车已激活"
+
+    /** 内置预置音频（res/raw Ogg Vorbis）：默认档位提示音 + 车门兜底提示音 */
+    data class PresetAudio(val id: String, val resId: Int, val label: String)
+
+    val PRESET_AUDIOS: List<PresetAudio> = listOf(
+        PresetAudio("gear_p", R.raw.gear_p, "动力系统已经断开"),
+        PresetAudio("gear_d", R.raw.gear_d, "动力系统就绪"),
+        PresetAudio("gear_n", R.raw.gear_n, "进入滑行状态"),
+        PresetAudio("gear_r", R.raw.gear_r, "倒车请注意"),
+        PresetAudio("auto_hold", R.raw.auto_hold, "自动驻车已激活"),
+        PresetAudio("door_driver_open", R.raw.door_driver_open, "主驾舱门已开启"),
+        PresetAudio("door_driver_close", R.raw.door_driver_close, "主驾舱门已关闭"),
+        PresetAudio("door_passenger_open", R.raw.door_passenger_open, "副驾舱门已开启"),
+        PresetAudio("door_passenger_close", R.raw.door_passenger_close, "副驾舱门已关闭"),
+        PresetAudio("door_rear_left_open", R.raw.door_rear_left_open, "左后门已开启"),
+        PresetAudio("door_rear_left_close", R.raw.door_rear_left_close, "左后门已关闭"),
+        PresetAudio("door_rear_right_open", R.raw.door_rear_right_open, "右后门已开启"),
+        PresetAudio("door_rear_right_close", R.raw.door_rear_right_close, "右后门已关闭")
+    )
+
+    private val PRESET_AUDIO_MAP: Map<String, PresetAudio> = PRESET_AUDIOS.associateBy { it.id }
+
+    fun presetAudio(id: String): PresetAudio? = PRESET_AUDIO_MAP[id]
+
+    fun voiceMode(ctx: Context): String {
+        val m = ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_VOICE_MODE, VOICE_MODE_TTS)
+        return when (m) {
+            VOICE_MODE_AUDIO, VOICE_MODE_OFF -> m
+            else -> VOICE_MODE_TTS
+        }
+    }
+
+    fun setVoiceMode(ctx: Context, mode: String) {
+        val m = when (mode) {
+            VOICE_MODE_AUDIO, VOICE_MODE_OFF -> mode
+            else -> VOICE_MODE_TTS
+        }
+        ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(KEY_VOICE_MODE, m).apply()
+    }
 
     fun defaultGearVoiceText(gear: String): String = when (gear) {
         "P" -> "动力系统已经断开"
@@ -79,6 +154,171 @@ object CarStateVoice {
         "R" -> KEY_GEAR_VOICE_R
         else -> null
     }
+
+    private fun gearAudioUriKey(gear: String): String? = when (gear) {
+        "P" -> KEY_GEAR_AUDIO_URI_P
+        "D" -> KEY_GEAR_AUDIO_URI_D
+        "N" -> KEY_GEAR_AUDIO_URI_N
+        "R" -> KEY_GEAR_AUDIO_URI_R
+        else -> null
+    }
+
+    private fun gearAudioNameKey(gear: String): String? = when (gear) {
+        "P" -> KEY_GEAR_AUDIO_NAME_P
+        "D" -> KEY_GEAR_AUDIO_NAME_D
+        "N" -> KEY_GEAR_AUDIO_NAME_N
+        "R" -> KEY_GEAR_AUDIO_NAME_R
+        else -> null
+    }
+
+    fun defaultGearAudioId(gear: String): String = when (gear) {
+        "P" -> "gear_p"
+        "D" -> "gear_d"
+        "N" -> "gear_n"
+        "R" -> "gear_r"
+        else -> ""
+    }
+
+    fun defaultGearAudioLabel(gear: String): String =
+        presetAudio(defaultGearAudioId(gear))?.label.orEmpty()
+
+    /** 是否已为该档位选择自定义音频文件（非空 URI） */
+    fun gearCustomAudioUri(ctx: Context, gear: String): String {
+        val key = gearAudioUriKey(gear) ?: return ""
+        return ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(key, "").orEmpty()
+    }
+
+    fun gearCustomAudioName(ctx: Context, gear: String): String {
+        val key = gearAudioNameKey(gear) ?: return ""
+        return ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(key, "").orEmpty()
+    }
+
+    /** 选择框显示文字：已选自定义文件显示文件名（带扩展名），否则显示内置默认音频名 */
+    fun gearAudioLabel(ctx: Context, gear: String): String {
+        if (gearCustomAudioUri(ctx, gear).isNotEmpty()) {
+            return gearCustomAudioName(ctx, gear).ifBlank { "自定义音频" }
+        }
+        return defaultGearAudioLabel(gear)
+    }
+
+    fun setGearCustomAudio(ctx: Context, gear: String, uri: String, name: String) {
+        val uk = gearAudioUriKey(gear) ?: return
+        val nk = gearAudioNameKey(gear) ?: return
+        ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(uk, uri).putString(nk, name).apply()
+    }
+
+    fun clearGearCustomAudio(ctx: Context, gear: String) {
+        val uk = gearAudioUriKey(gear) ?: return
+        val nk = gearAudioNameKey(gear) ?: return
+        ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().remove(uk).remove(nk).apply()
+    }
+
+    fun defaultAutoHoldAudioId(): String = "auto_hold"
+
+    fun defaultAutoHoldAudioLabel(): String =
+        presetAudio(defaultAutoHoldAudioId())?.label.orEmpty()
+
+    fun autoHoldCustomAudioUri(ctx: Context): String =
+        ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_AUTO_HOLD_AUDIO_URI, "").orEmpty()
+
+    fun autoHoldCustomAudioName(ctx: Context): String =
+        ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_AUTO_HOLD_AUDIO_NAME, "").orEmpty()
+
+    fun autoHoldAudioLabel(ctx: Context): String {
+        if (autoHoldCustomAudioUri(ctx).isNotEmpty()) {
+            return autoHoldCustomAudioName(ctx).ifBlank { "自定义音频" }
+        }
+        return defaultAutoHoldAudioLabel()
+    }
+
+    fun setAutoHoldCustomAudio(ctx: Context, uri: String, name: String) {
+        ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(KEY_AUTO_HOLD_AUDIO_URI, uri)
+            .putString(KEY_AUTO_HOLD_AUDIO_NAME, name).apply()
+    }
+
+    fun clearAutoHoldCustomAudio(ctx: Context) {
+        ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().remove(KEY_AUTO_HOLD_AUDIO_URI).remove(KEY_AUTO_HOLD_AUDIO_NAME).apply()
+    }
+
+    private fun doorVoicePrefKey(id: String): String = "door_voice_text_$id"
+    private fun doorAudioUriPrefKey(id: String): String = "door_audio_uri_$id"
+    private fun doorAudioNamePrefKey(id: String): String = "door_audio_name_$id"
+
+    private fun doorStateId(area: Int, open: Boolean): String? {
+        val prefix = DOOR_ID_PREFIX[area] ?: return null
+        return prefix + if (open) "_open" else "_close"
+    }
+
+    fun defaultDoorAudioId(id: String): String = "door_$id"
+
+    fun defaultDoorVoiceText(id: String): String =
+        presetAudio(defaultDoorAudioId(id))?.label.orEmpty()
+
+    fun defaultDoorAudioLabel(id: String): String =
+        presetAudio(defaultDoorAudioId(id))?.label.orEmpty()
+
+    /** 车门语音文字；未配置返回默认值，用户清空则返回空串（表示不播报） */
+    fun doorVoiceText(ctx: Context, id: String): String {
+        if (id !in DOOR_VOICE_IDS) return ""
+        return ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(doorVoicePrefKey(id), defaultDoorVoiceText(id)).orEmpty()
+    }
+
+    fun setDoorVoiceText(ctx: Context, id: String, text: String) {
+        if (id !in DOOR_VOICE_IDS) return
+        ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(doorVoicePrefKey(id), text).apply()
+    }
+
+    /** 是否已为该车门状态选择自定义音频文件（非空 URI） */
+    fun doorCustomAudioUri(ctx: Context, id: String): String {
+        if (id !in DOOR_VOICE_IDS) return ""
+        return ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(doorAudioUriPrefKey(id), "").orEmpty()
+    }
+
+    fun doorCustomAudioName(ctx: Context, id: String): String {
+        if (id !in DOOR_VOICE_IDS) return ""
+        return ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(doorAudioNamePrefKey(id), "").orEmpty()
+    }
+
+    /** 选择框显示文字：已选自定义文件显示文件名，否则显示内置默认音频名 */
+    fun doorAudioLabel(ctx: Context, id: String): String {
+        if (doorCustomAudioUri(ctx, id).isNotEmpty()) {
+            return doorCustomAudioName(ctx, id).ifBlank { "自定义音频" }
+        }
+        return defaultDoorAudioLabel(id)
+    }
+
+    fun setDoorCustomAudio(ctx: Context, id: String, uri: String, name: String) {
+        if (id !in DOOR_VOICE_IDS) return
+        ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(doorAudioUriPrefKey(id), uri)
+            .putString(doorAudioNamePrefKey(id), name).apply()
+    }
+
+    fun clearDoorCustomAudio(ctx: Context, id: String) {
+        if (id !in DOOR_VOICE_IDS) return
+        ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().remove(doorAudioUriPrefKey(id)).remove(doorAudioNamePrefKey(id)).apply()
+    }
+
+    /** 该档位的内置默认音频（未选自定义文件时使用） */
+    private fun gearAudio(ctx: Context, gear: String): PresetAudio? =
+        presetAudio(defaultGearAudioId(gear))
+
+    /** AutoHold 的内置默认音频（未选自定义文件时使用） */
+    private fun autoHoldAudio(ctx: Context): PresetAudio? =
+        presetAudio(defaultAutoHoldAudioId())
 
     /** 读取挂档播报文字；未配置返回默认值，用户清空则返回空串（表示不播报） */
     fun gearVoiceText(ctx: Context, gear: String): String {
@@ -265,15 +505,15 @@ object CarStateVoice {
         if (gear == prev) return
         lastGear = gear
         val text = gearVoiceText(ctx, gear).trim()
-        if (text.isEmpty()) {
-            Log.i(TAG, "档位:$gear -> 文字为空，不播报")
-            return
-        }
-        speak(ctx, "档位:$gear", text)
+        val audio = gearAudio(ctx, gear)
+        speak(
+            ctx, "档位:$gear", text, audio?.resId ?: 0, audio?.label ?: "档位:$gear",
+            gearCustomAudioUri(ctx, gear), gearCustomAudioName(ctx, gear)
+        )
     }
 
     private fun onDoorValue(ctx: Context, area: Int, value: Any?) {
-        val label = DOOR_LABELS[area] ?: return
+        val firstLabel = DOOR_LABELS[area] ?: return
         val open = when (value) {
             is Boolean -> value
             is Number -> {
@@ -289,8 +529,14 @@ object CarStateVoice {
             Log.i(TAG, "车门基线 area=$area open=$open")
             return
         }
-        val text = if (open) "${label}已开启" else "${label}已关闭"
-        speak(ctx, "车门:$area", text)
+        val id = doorStateId(area, open) ?: return
+        val text = doorVoiceText(ctx, id).trim()
+        val audio = presetAudio(defaultDoorAudioId(id))
+        speak(
+            ctx, "车门:$area", text, audio?.resId ?: 0,
+            audio?.label ?: "$firstLabel${if (open) "已开启" else "已关闭"}",
+            doorCustomAudioUri(ctx, id), doorCustomAudioName(ctx, id)
+        )
     }
 
     private fun onAutoHoldValue(ctx: Context, value: Any?) {
@@ -314,19 +560,73 @@ object CarStateVoice {
             return
         }
         val text = autoHoldVoiceText(ctx).trim()
-        if (text.isEmpty()) {
-            Log.i(TAG, "AutoHold 播报文字为空，不播报")
-            return
-        }
-        speak(ctx, "AutoHold", text)
+        val audio = autoHoldAudio(ctx)
+        speak(
+            ctx, "AutoHold", text, audio?.resId ?: 0, audio?.label ?: "AutoHold",
+            autoHoldCustomAudioUri(ctx), autoHoldCustomAudioName(ctx)
+        )
     }
 
-    private fun speak(ctx: Context, tag: String, text: String) {
-        Log.i(TAG, "$tag -> $text")
+    /**
+     * 车控语音统一入口：
+     * - 系统语音可用：按用户文字播报；
+     * - 系统语音不可用（或初始化失败/无中文包）：播放预置兜底音频，忽略自定义文字；
+     * - 初始化中：等待引擎就绪，若最终失败再播放兜底音频。
+     */
+    private fun speak(
+        ctx: Context, tag: String, text: String, fallbackRes: Int, fallbackLabel: String,
+        customUri: String = "", customLabel: String = ""
+    ) {
+        val mode = voiceMode(ctx)
+        if (mode == VOICE_MODE_OFF) {
+            Log.i(TAG, "$tag 播报方式为关闭，不播报")
+            return
+        }
+        Log.i(TAG, "$tag -> ${text.ifEmpty { "（空）" }} mode=$mode")
         val engine = tts ?: NuiTts(ctx.applicationContext).also {
             tts = it
             it.warmUp()
         }
-        engine.speak(text)
+        fun playChosenAudio() {
+            if (customUri.isNotEmpty()) {
+                Log.i(TAG, "$tag 播放自定义音频 ${customLabel.ifBlank { "自定义音频" }} uri=$customUri")
+                engine.playCustomAudio(customUri, customLabel.ifBlank { "自定义音频" }, fallbackRes, fallbackLabel)
+            } else if (fallbackRes != 0) {
+                Log.i(TAG, "$tag 播放内置音频 $fallbackLabel res=$fallbackRes")
+                engine.playFallbackAudio(fallbackRes, fallbackLabel)
+            }
+        }
+        if (mode == VOICE_MODE_AUDIO) {
+            Log.i(TAG, "$tag 播报方式为播放音频")
+            playChosenAudio()
+            return
+        }
+        // 语音引擎模式：不可用时自动回退到音频文件/内置音频
+        when (engine.isSystemAvailable()) {
+            false -> {
+                Log.i(TAG, "$tag 语音引擎不可用，自动播放音频 ${if (customUri.isNotEmpty()) customLabel else fallbackLabel}")
+                playChosenAudio()
+            }
+            null -> {
+                if (text.isEmpty()) {
+                    Log.i(TAG, "$tag -> 文字为空，不播报")
+                    return
+                }
+                engine.speakOrFallback(text) {
+                    Log.i(TAG, "$tag 语音引擎不可用，自动播放音频 ${if (customUri.isNotEmpty()) customLabel else fallbackLabel}")
+                    playChosenAudio()
+                }
+            }
+            true -> {
+                if (text.isEmpty()) {
+                    Log.i(TAG, "$tag -> 文字为空，不播报")
+                    return
+                }
+                engine.speakOrFallback(text) {
+                    Log.i(TAG, "$tag 语音播报失败，自动播放音频 ${if (customUri.isNotEmpty()) customLabel else fallbackLabel}")
+                    playChosenAudio()
+                }
+            }
+        }
     }
 }
