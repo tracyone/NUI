@@ -4,8 +4,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.media.AudioManager
-import android.media.ToneGenerator
 import android.text.SpannableString
 import android.text.SpannableStringBuilder
 import android.text.Spanned
@@ -67,6 +65,8 @@ class NavInfoHost(
         private const val NAV_STATE_NAV_EXIT = 9
         // 10019 状态表（参考 Navi-Link 实测）：25=巡航结束（退出巡航界面）；46/47 实车不可靠，已弃用
         private const val NAV_STATE_CRUISE_END = 25
+        /** 限速摄像头语音播报距离（米） */
+        private const val CAMERA_VOICE_DIST = 700
         /** 昼夜外观轮询间隔（毫秒）：60 秒 */
         private const val DAY_NIGHT_POLL_MS = 60_000L
 
@@ -159,10 +159,10 @@ class NavInfoHost(
     // 巡航超速判断/播报改用测速点 CAMERA_SPEED；LIMITED_SPEED 仅导航卡使用
     private var cruiseLimit = 0
     private var overspeedAlerted = false   // 超速去重
-    // 限速摄像头语音播报状态：首次发现播报一次 → 距离<200m 再播报一次 → 通过后"登"一声
+    // 限速摄像头语音播报状态：距离 <=700m 时仅播报一次 → 通过后语音提示已通过
     private var camTracked = false         // 当前是否在跟踪限速摄像头
-    private var camAnnouncedFirst = false  // 首次发现已播报
-    private var camAnnouncedNear = false   // <200m 已播报
+    private var camAnnounced = false       // 本轮已播报
+    private var camLastDist = 0            // 上一帧摄像头距离（用于识别新摄像头）
     private var tts: NuiTts? = null
 
     // 红绿灯数据断流：高德只在有灯的路段约 1Hz 发 60073；超过该时长没收到 → 隐藏旧灯态
@@ -570,7 +570,7 @@ class NavInfoHost(
                     }
                     refs.forEach { updateCruise(it, intent) }
                     // 限速摄像头语音（全局只播一次，与两套卡片渲染解耦）：
-                    // 有距离且 TYPE=0 测速才播报；无距离视为通过（复位 + "登"一声）
+                    // 有距离且 TYPE=0 测速才播报；无距离视为通过（复位 + 语音提示已通过）
                     val cdRaw = intent.extras?.get("CAMERA_DIST")
                     val cd = when (cdRaw) {
                         is Int -> cdRaw
@@ -687,52 +687,36 @@ class NavInfoHost(
         }
     }
 
-    /** 限速摄像头语音提醒：发现摄像头即播"前方XX米限速XX"（提前警示，不限超速），
-     *  距离 <200m 再提醒一次；通过后"登"一声。超速提醒由 checkOverspeed 负责（有摄像头超 10%、无摄像头超 20%）。
+    /** 限速摄像头语音提醒：接近 700m 时仅播报一次"前方700米限速XX"；通过后播报"已通过限速摄像头"。
+     *  超速提醒由 checkOverspeed 负责（有摄像头超 10%、无摄像头超 20%）。
      *  camDist<=0 视为通过（重置状态）；距离回跳（如 100→400）视为进入下一个摄像头，重新播报。 */
     private fun checkCameraVoice(camDist: Int, camSpeed: Int) {
         if (camDist > 0) {
             // 距离回跳（通过后又遇到新的摄像头）重置跟踪
-            if (camAnnouncedNear && camDist >= 300) {
+            if (camAnnounced && camDist > camLastDist + 100) {
                 camTracked = false
-                camAnnouncedFirst = false
-                camAnnouncedNear = false
+                camAnnounced = false
             }
             if (!camTracked) {
                 camTracked = true
-                camAnnouncedFirst = false
-                camAnnouncedNear = false
+                camAnnounced = false
             }
-            if (!camAnnouncedFirst) {
-                camAnnouncedFirst = true
-                val text = "前方${camDist}米限速${camSpeed}"
+            camLastDist = camDist
+            // 只提醒一次：进入 700m 范围时播报，固定报"前方700米限速XX"
+            if (!camAnnounced && camDist <= CAMERA_VOICE_DIST) {
+                camAnnounced = true
+                val text = "前方${CAMERA_VOICE_DIST}米限速${camSpeed}"
                 tts?.speak(text)
-                Log.i(TAG, "限速摄像头首次提醒: $text")
-            }
-            if (!camAnnouncedNear && camDist < 200) {
-                camAnnouncedNear = true
-                val text = "前方${camDist}米限速${camSpeed}"
-                tts?.speak(text)
-                Log.i(TAG, "限速摄像头临近提醒: $text")
+                Log.i(TAG, "限速摄像头提醒: $text (${camDist}米)")
             }
         } else {
+            camLastDist = 0
             if (camTracked) {
                 camTracked = false
-                camAnnouncedFirst = false
-                camAnnouncedNear = false
-                playDing()
+                camAnnounced = false
+                tts?.speak("已通过限速摄像头")
                 Log.i(TAG, "限速摄像头已通过")
             }
-        }
-    }
-
-    /** "登"一声通过提示音（ToneGenerator 短促滴声，不占用 TTS 队列） */
-    private fun playDing() {
-        if (carPlayActive) return
-        runCatching {
-            val tg = ToneGenerator(AudioManager.STREAM_MUSIC, 85)
-            tg.startTone(ToneGenerator.TONE_PROP_BEEP2, 200)
-            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ tg.release() }, 500)
         }
     }
 
