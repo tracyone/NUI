@@ -65,6 +65,7 @@ class SettingsDialog(context: Context) : Dialog(context) {
     private lateinit var edMapReturn: EditText
     private lateinit var edMusicLaunch: EditText
     private lateinit var edMusicReturn: EditText
+    private lateinit var edSummerPulseMs: EditText
     private lateinit var tvMapAppValue: TextView
     private lateinit var checkSystem: TextView
     private lateinit var checkDark: TextView
@@ -217,6 +218,7 @@ class SettingsDialog(context: Context) : Dialog(context) {
         edMapReturn = findViewById(R.id.edMapReturn)
         edMusicLaunch = findViewById(R.id.edMusicLaunch)
         edMusicReturn = findViewById(R.id.edMusicReturn)
+        edSummerPulseMs = findViewById(R.id.edSummerPulseMs)
         tvMapAppValue = findViewById(R.id.tvMapAppValue)
         tvCarplayAutoUsbStatus = findViewById(R.id.tvCarplayAutoUsbStatus)
         edGearVoiceP = bindGearVoiceField(R.id.edGearVoiceP, "P")
@@ -412,6 +414,8 @@ class SettingsDialog(context: Context) : Dialog(context) {
         edMusicLaunch.setOnFocusChangeListener { _, hasFocus -> if (!hasFocus) saveMusicConfig() }
         edMusicReturn.setOnEditorActionListener { _, _, _ -> saveMusicConfig(); true }
         edMusicReturn.setOnFocusChangeListener { _, hasFocus -> if (!hasFocus) saveMusicConfig() }
+        edSummerPulseMs.setOnEditorActionListener { _, _, _ -> saveSummerPulseConfig(); true }
+        edSummerPulseMs.setOnFocusChangeListener { _, hasFocus -> if (!hasFocus) saveSummerPulseConfig() }
 
         findViewById<View>(R.id.optSystem).setOnClickListener {
             UiTheme.setMode(context, UiTheme.Mode.SYSTEM)
@@ -495,6 +499,7 @@ class SettingsDialog(context: Context) : Dialog(context) {
         }
         renderVoiceAssist()
         renderMap()
+        renderSummerPulse()
         renderAbout()
         // 外观 → 壁纸：白天 / 晚上（点击弹菜单，由宿主接管选图）
         optWallpaperDay.setOnClickListener { onWallpaperPick?.invoke(com.nui.launcher.WallpaperController.Slot.DAY) }
@@ -1235,6 +1240,21 @@ class SettingsDialog(context: Context) : Dialog(context) {
     }
 
     /** 读取地图配置：绑定应用名称 + 两个延迟输入框 + CarPlay 自动开关电 */
+    /** 加载夏天模式手动下降脉冲时长（毫秒） */
+    private fun renderSummerPulse() {
+        edSummerPulseMs.setText(CarProps.summerPulseMs(context.applicationContext).toString())
+    }
+
+    /** 保存夏天模式脉冲时长；非法/空值回退默认，并钳制到允许范围 */
+    private fun saveSummerPulseConfig() {
+        val raw = edSummerPulseMs.text.toString().trim()
+        val requested = raw.toIntOrNull() ?: CarProps.DEFAULT_SUMMER_PULSE_MS
+        val saved = CarProps.setSummerPulseMs(context.applicationContext, requested)
+        if (edSummerPulseMs.text.toString() != saved.toString()) {
+            edSummerPulseMs.setText(saved.toString())
+        }
+    }
+
     private fun renderMap() {
         tvMapAppValue.text = mapLabelProvider?.invoke().orEmpty()
         edMapLaunch.setText(UiTheme.mapLaunchDelaySec(context).toString())
@@ -1394,6 +1414,10 @@ class SettingsDialog(context: Context) : Dialog(context) {
         edMusicLaunch.background = editBg
         edMusicReturn.setTextColor(p.label)
         edMusicReturn.background = editBg
+        findViewById<TextView>(R.id.tvSummerPulseLabel).setTextColor(p.label)
+        findViewById<TextView>(R.id.tvSummerPulseHint).setTextColor(p.value)
+        edSummerPulseMs.setTextColor(p.label)
+        edSummerPulseMs.background = editBg
         findViewById<TextView>(R.id.btnResetGearVoice).setTextColor(p.value)
         findViewById<TextView>(R.id.btnResetAutoHoldVoice).setTextColor(p.value)
         findViewById<TextView>(R.id.groupTitleGearVoice).setTextColor(p.label)

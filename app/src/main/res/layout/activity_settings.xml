@@ -785,6 +785,56 @@
                 android:layout_height="1dp"
                 android:background="@color/settings_divider" />
 
+            <!-- 夏天模式：手动下降脉冲时长（毫秒） -->
+            <LinearLayout
+                android:id="@+id/optSummerPulse"
+                android:layout_width="match_parent"
+                android:layout_height="56dp"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp">
+
+                <TextView
+                    android:id="@+id/tvSummerPulseLabel"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@string/summer_mode_pulse_title"
+                    android:textColor="@color/settings_label"
+                    android:textSize="17sp" />
+
+                <EditText
+                    android:id="@+id/edSummerPulseMs"
+                    android:layout_width="96dp"
+                    android:layout_height="40dp"
+                    android:background="@drawable/bg_settings_edit"
+                    android:gravity="center"
+                    android:imeOptions="actionDone"
+                    android:importantForAutofill="no"
+                    android:inputType="number"
+                    android:maxLength="4"
+                    android:selectAllOnFocus="true"
+                    android:textColor="@color/settings_label"
+                    android:textSize="16sp" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/tvSummerPulseHint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp"
+                android:text="@string/summer_mode_pulse_hint"
+                android:textColor="@color/settings_value"
+                android:textSize="13sp" />
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_marginTop="8dp"
+                android:background="@color/settings_divider" />
+
             <!-- CarPlay 自动 USB 断电重连开关 -->
             <LinearLayout
                 android:id="@+id/optCarplayAutoUsb"

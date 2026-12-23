@@ -3447,6 +3447,10 @@ class MainActivity : AppCompatActivity() {
                 if (::navHost.isInitialized) navHost.naviStop()
                 else com.nui.launcher.nav.NavHost.stopNavigation(this)
             is com.nui.launcher.voice.VoiceCommand.OpenApp -> launchAppByName(command.name)
+            com.nui.launcher.voice.VoiceCommand.SummerMode -> {
+                CarProps.armSummerMode(applicationContext)
+                NuiToast.show(this, "夏天模式已开启：下次锁车四窗留缝（仅一次）", Toast.LENGTH_LONG)
+            }
         }
     }
 

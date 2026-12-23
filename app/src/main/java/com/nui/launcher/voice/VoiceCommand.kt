@@ -22,6 +22,9 @@ sealed interface VoiceCommand {
 
     /** 打开应用：按应用名称匹配已安装应用 */
     data class OpenApp(val name: String) : VoiceCommand
+
+    /** 夏天模式：下一次锁车四窗精确留一条最小缝隙（一次性） */
+    data object SummerMode : VoiceCommand
 }
 
 /**
@@ -40,6 +43,7 @@ object VoiceCommandParser {
     private val STOP_NAVI_KEYS = listOf("结束导航", "关闭导航")
     private val NAV_KEYS = listOf("导航到", "导航去", "导航至", "导航回")
     private val OPEN_KEYS = listOf("打开", "启动", "运行")
+    private val SUMMER_MODE_KEYS = listOf("打开夏天模式", "开启夏天模式", "启动夏天模式")
 
     /**
      * 车身控制类说法：这些由车机语音助手自己执行（车窗/座椅/空调/灯光…），
@@ -72,6 +76,7 @@ object VoiceCommandParser {
         val text = stripHints(raw)
         if (text.isEmpty()) return null
 
+        if (isSummerMode(text)) return VoiceCommand.SummerMode
         if (STOP_NAVI_KEYS.any { text.contains(it) }) return VoiceCommand.NaviStop
         findKeyword(text, NAV_KEYS)?.let { (index, key) ->
             val dest = trimTail(text.substring(index + key.length))
@@ -82,6 +87,12 @@ object VoiceCommandParser {
             if (name.isNotEmpty() && !isCarControl(name)) return VoiceCommand.OpenApp(name)
         }
         return null
+    }
+
+    /** “打开夏天模式”：允许识别结果里带空白，必须完整出现该短语 */
+    private fun isSummerMode(text: String): Boolean {
+        val compact = text.replace(Regex("\\s+"), "")
+        return SUMMER_MODE_KEYS.any { compact.contains(it) }
     }
 
     /** 命中演示地名：整条丢弃，不让提示文案变成一次真实导航 */

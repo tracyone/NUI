@@ -10,6 +10,7 @@ import android.util.Log
 import android.widget.Toast
 import com.nui.launcher.AutoReturn
 import com.nui.launcher.NuiToast
+import com.nui.launcher.car.CarProps
 import com.nui.launcher.nav.AmapKeywordNav
 import com.nui.launcher.nav.NavHost
 
@@ -49,6 +50,10 @@ object VoiceCommandFallback {
             is VoiceCommand.NaviSearch -> search(app, command.dest)
             VoiceCommand.NaviStop -> NavHost.stopNavigation(app)
             is VoiceCommand.OpenApp -> VoiceAppLauncher.launch(app, command.name)
+            VoiceCommand.SummerMode -> {
+                CarProps.armSummerMode(app)
+                NuiToast.show(app, "夏天模式已开启：下次锁车四窗留缝（仅一次）", Toast.LENGTH_LONG)
+            }
         }
     }
 

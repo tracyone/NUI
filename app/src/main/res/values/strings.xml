@@ -37,6 +37,8 @@
     <string name="auto_close_windows">锁车自动关窗</string>
     <string name="auto_close_windows_on">已开启</string>
     <string name="auto_close_windows_off">已关闭</string>
+    <string name="summer_mode_pulse_title">夏天模式车窗下降脉冲（毫秒）</string>
+    <string name="summer_mode_pulse_hint">语音“打开夏天模式”后，下次锁车会先全关四窗，再手动下降该时长后停止；数值越大缝隙越大，需实车调整（默认 300，范围 50~3000）</string>
     <string name="gear_voice_title">档位语音文字</string>
     <string name="gear_voice_expand">展开 ▼</string>
     <string name="gear_voice_collapse">收起 ▲</string>
