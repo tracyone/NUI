@@ -914,13 +914,19 @@
                 android:layout_marginTop="8dp"
                 android:background="@color/settings_divider" />
 
-            <!-- 档位语音文字：留空不播报 -->
+            <!-- 档位语音文字：折叠子项，留空不播报 -->
             <LinearLayout
+                android:tag="gear_header"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
+                android:layout_height="48dp"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/bg_settings_row_ripple"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center_vertical"
                 android:orientation="horizontal"
-                android:gravity="center_vertical">
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp">
 
                 <TextView
                     android:id="@+id/groupTitleGearVoice"
@@ -932,30 +938,52 @@
                     android:textSize="15sp" />
 
                 <TextView
-                    android:id="@+id/btnResetGearVoice"
+                    android:tag="gear_toggle"
                     android:layout_width="wrap_content"
-                    android:layout_height="40dp"
-                    android:background="@drawable/bg_settings_row_ripple"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:gravity="center_vertical"
-                    android:paddingStart="12dp"
-                    android:paddingEnd="8dp"
-                    android:text="@string/reset_default"
+                    android:layout_height="wrap_content"
+                    android:text="@string/gear_voice_expand"
                     android:textColor="@color/settings_value"
                     android:textSize="14sp" />
             </LinearLayout>
 
-            <TextView
-                android:id="@+id/tvGearVoiceHint"
+            <LinearLayout
+                android:tag="gear_body"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:paddingStart="8dp"
-                android:paddingEnd="8dp"
-                android:text="@string/gear_voice_hint"
-                android:textColor="@color/settings_value"
-                android:textSize="13sp" />
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingStart="8dp"
+                    android:paddingEnd="8dp">
+
+                    <TextView
+                        android:id="@+id/tvGearVoiceHint"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="@string/gear_voice_hint"
+                        android:textColor="@color/settings_value"
+                        android:textSize="13sp" />
+
+                    <TextView
+                        android:id="@+id/btnResetGearVoice"
+                        android:layout_width="wrap_content"
+                        android:layout_height="40dp"
+                        android:background="@drawable/bg_settings_row_ripple"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center_vertical"
+                        android:paddingStart="12dp"
+                        android:paddingEnd="8dp"
+                        android:text="@string/reset_default"
+                        android:textColor="@color/settings_value"
+                        android:textSize="14sp" />
+                </LinearLayout>
 
             <LinearLayout
                 android:id="@+id/optGearVoiceP"
@@ -1005,7 +1033,6 @@
                     android:textSize="15sp"
                     android:visibility="gone" />
             </LinearLayout>
-
             <LinearLayout
                 android:id="@+id/optGearVoiceD"
                 android:layout_width="match_parent"
@@ -1054,7 +1081,6 @@
                     android:textSize="15sp"
                     android:visibility="gone" />
             </LinearLayout>
-
             <LinearLayout
                 android:id="@+id/optGearVoiceN"
                 android:layout_width="match_parent"
@@ -1103,7 +1129,6 @@
                     android:textSize="15sp"
                     android:visibility="gone" />
             </LinearLayout>
-
             <LinearLayout
                 android:id="@+id/optGearVoiceR"
                 android:layout_width="match_parent"
@@ -1152,6 +1177,7 @@
                     android:textSize="15sp"
                     android:visibility="gone" />
             </LinearLayout>
+            </LinearLayout>
 
             <View
                 android:layout_width="match_parent"
@@ -1159,13 +1185,19 @@
                 android:layout_marginTop="8dp"
                 android:background="@color/settings_divider" />
 
-            <!-- 车门语音文字：留空不播报 -->
+            <!-- 车门语音文字：折叠子项，留空不播报 -->
             <LinearLayout
+                android:tag="door_header"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
+                android:layout_height="48dp"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/bg_settings_row_ripple"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center_vertical"
                 android:orientation="horizontal"
-                android:gravity="center_vertical">
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp">
 
                 <TextView
                     android:tag="door_title"
@@ -1177,30 +1209,52 @@
                     android:textSize="15sp" />
 
                 <TextView
-                    android:tag="door_reset"
+                    android:tag="door_toggle"
                     android:layout_width="wrap_content"
-                    android:layout_height="40dp"
-                    android:background="@drawable/bg_settings_row_ripple"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:gravity="center_vertical"
-                    android:paddingStart="12dp"
-                    android:paddingEnd="8dp"
-                    android:text="@string/reset_default"
+                    android:layout_height="wrap_content"
+                    android:text="@string/door_voice_expand"
                     android:textColor="@color/settings_value"
                     android:textSize="14sp" />
             </LinearLayout>
 
-            <TextView
-                android:tag="door_hint"
+            <LinearLayout
+                android:tag="door_body"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:paddingStart="8dp"
-                android:paddingEnd="8dp"
-                android:text="@string/door_voice_hint"
-                android:textColor="@color/settings_value"
-                android:textSize="13sp" />
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingStart="8dp"
+                    android:paddingEnd="8dp">
+
+                    <TextView
+                        android:tag="door_hint"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="@string/door_voice_hint"
+                        android:textColor="@color/settings_value"
+                        android:textSize="13sp" />
+
+                    <TextView
+                        android:tag="door_reset"
+                        android:layout_width="wrap_content"
+                        android:layout_height="40dp"
+                        android:background="@drawable/bg_settings_row_ripple"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center_vertical"
+                        android:paddingStart="12dp"
+                        android:paddingEnd="8dp"
+                        android:text="@string/reset_default"
+                        android:textColor="@color/settings_value"
+                        android:textSize="14sp" />
+                </LinearLayout>
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -1249,7 +1303,6 @@
                     android:textSize="15sp"
                     android:visibility="gone" />
             </LinearLayout>
-
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="52dp"
@@ -1297,7 +1350,6 @@
                     android:textSize="15sp"
                     android:visibility="gone" />
             </LinearLayout>
-
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="52dp"
@@ -1345,7 +1397,6 @@
                     android:textSize="15sp"
                     android:visibility="gone" />
             </LinearLayout>
-
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="52dp"
@@ -1393,7 +1444,6 @@
                     android:textSize="15sp"
                     android:visibility="gone" />
             </LinearLayout>
-
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="52dp"
@@ -1441,7 +1491,6 @@
                     android:textSize="15sp"
                     android:visibility="gone" />
             </LinearLayout>
-
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="52dp"
@@ -1489,7 +1538,6 @@
                     android:textSize="15sp"
                     android:visibility="gone" />
             </LinearLayout>
-
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="52dp"
@@ -1537,7 +1585,6 @@
                     android:textSize="15sp"
                     android:visibility="gone" />
             </LinearLayout>
-
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="52dp"
@@ -1584,6 +1631,7 @@
                     android:textColor="@color/settings_label"
                     android:textSize="15sp"
                     android:visibility="gone" />
+            </LinearLayout>
             </LinearLayout>
 
             <View

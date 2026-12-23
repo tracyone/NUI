@@ -38,6 +38,8 @@
     <string name="auto_close_windows_on">已开启</string>
     <string name="auto_close_windows_off">已关闭</string>
     <string name="gear_voice_title">档位语音文字</string>
+    <string name="gear_voice_expand">展开 ▼</string>
+    <string name="gear_voice_collapse">收起 ▲</string>
     <string name="voice_mode_title">播报方式</string>
     <string name="voice_mode_tts">语音引擎</string>
     <string name="voice_mode_audio">播放音频</string>
@@ -55,6 +57,8 @@
     <string name="gear_voice_n_label">N 档（空挡）</string>
     <string name="gear_voice_r_label">R 档（倒车）</string>
     <string name="door_voice_title">车门语音文字</string>
+    <string name="door_voice_expand">展开 ▼</string>
+    <string name="door_voice_collapse">收起 ▲</string>
     <string name="door_voice_hint">车门开关时播报对应文字，留空则不播报</string>
     <string name="door_voice_fallback_hint">系统语音不可用，已自动改用音频文件；点击下方选择框可从本地文件选择</string>
     <string name="door_voice_audio_hint">使用音频文件播报；点击下方选择框可从本地文件选择</string>

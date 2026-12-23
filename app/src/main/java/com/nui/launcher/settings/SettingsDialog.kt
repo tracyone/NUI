@@ -244,6 +244,15 @@ class SettingsDialog(context: Context) : Dialog(context) {
             setupDoorAudioSelector(selector, id)
             doorVoiceViews += DoorVoiceViews(id, label, et, selector)
         }
+        // 档位 / 车门语音子折叠：默认收起，点击标题行展开或收起设置项
+        setupCollapsibleSection(
+            "gear_header", "gear_body", "gear_toggle",
+            R.string.gear_voice_expand, R.string.gear_voice_collapse
+        )
+        setupCollapsibleSection(
+            "door_header", "door_body", "door_toggle",
+            R.string.door_voice_expand, R.string.door_voice_collapse
+        )
         findViewById<View>(R.id.tvVoiceModeTts).setOnClickListener {
             selectVoiceMode(CarStateVoice.VOICE_MODE_TTS)
         }
@@ -1036,6 +1045,23 @@ class SettingsDialog(context: Context) : Dialog(context) {
     private fun findViewByTag(tag: String): View? =
         findViewById<View>(R.id.settingsRoot)?.findViewWithTag(tag)
 
+    /** 设置子项折叠：点击标题行切换内容区显示/隐藏，并更新右侧"展开/收起"提示 */
+    private fun setupCollapsibleSection(
+        headerTag: String,
+        bodyTag: String,
+        toggleTag: String,
+        expandRes: Int,
+        collapseRes: Int
+    ) {
+        val body = findViewByTag(bodyTag) ?: return
+        val toggle = findViewByTag(toggleTag) as? TextView
+        findViewByTag(headerTag)?.setOnClickListener {
+            val expand = body.visibility != View.VISIBLE
+            body.visibility = if (expand) View.VISIBLE else View.GONE
+            toggle?.text = context.getString(if (expand) collapseRes else expandRes)
+        }
+    }
+
     private fun setupDoorAudioSelector(tv: TextView, id: String) {
         tv.setOnClickListener {
             val act = hostActivity() ?: return@setOnClickListener
@@ -1396,6 +1422,8 @@ class SettingsDialog(context: Context) : Dialog(context) {
         (findViewByTag("door_reset") as? TextView)?.setTextColor(p.value)
         (findViewByTag("door_title") as? TextView)?.setTextColor(p.label)
         (findViewByTag("door_hint") as? TextView)?.setTextColor(p.value)
+        (findViewByTag("door_toggle") as? TextView)?.setTextColor(p.value)
+        (findViewByTag("gear_toggle") as? TextView)?.setTextColor(p.value)
         for (f in doorVoiceViews) {
             f.label.setTextColor(p.label)
             f.edit.setTextColor(p.label)
