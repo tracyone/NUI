@@ -31,6 +31,7 @@ import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
 import com.google.android.material.card.MaterialCardView
+import com.nui.launcher.car.CarAudioSourceController
 import com.nui.launcher.car.CarProps
 import com.nui.launcher.car.CarPlaySession
 import com.nui.launcher.climate.ClimateHost
@@ -3359,9 +3360,9 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * CarPlay 界面进入/退出前台：
-     *  - 进入：挂起高德巡航广播接收 → 暂停音乐/视频（仅播放中）→ 停止高德导航 → 收起浮窗；
+     *  - 进入：挂起高德巡航广播接收 → 暂停音乐/视频（仅播放中）→ 停止高德导航 → 收起浮窗 → 切音频源到 CarPlay；
      *    导航/媒体不自动恢复，等同用户自己停止/暂停。
-     *  - 退出：只恢复巡航广播接收；导航/音乐保持停止/暂停状态。
+     *  - 退出：恢复巡航广播接收 → 切音频源到我的音乐；导航/音乐保持停止/暂停状态。
      */
     private fun onCarPlayForegroundChanged(foreground: Boolean) {
         if (isDestroyed || isFinishing) return
@@ -3375,10 +3376,12 @@ class MainActivity : AppCompatActivity() {
                 mapHost.closeFloat()
                 mapHost.setDividerVisible(false)
             }
-            Log.i("NUI.Main", "CarPlay 前台：停导航、暂停媒体、挂起巡航广播")
+            CarAudioSourceController.onCarPlayForegroundChanged(this, true)
+            Log.i("NUI.Main", "CarPlay 前台：停导航、暂停媒体、挂起巡航广播、切换音频源")
         } else {
             navInfoHost?.setCarPlayActive(false)
-            Log.i("NUI.Main", "CarPlay 退出前台：恢复巡航广播接收")
+            CarAudioSourceController.onCarPlayForegroundChanged(this, false)
+            Log.i("NUI.Main", "CarPlay 退出前台：恢复巡航广播接收、切换音频源到我的音乐")
         }
     }
 

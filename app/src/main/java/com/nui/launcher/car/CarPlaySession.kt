@@ -7,8 +7,8 @@ import java.util.concurrent.CopyOnWriteArrayList
  *
  * 由无障碍服务（VoiceAssistService）根据前台窗口判断 CarPlay 界面是否在前台，
  * 只在进入/退出 CarPlay 界面时切换一次，供桌面执行：
- *  - 进入：停止高德导航、暂停 NUI 音乐/视频、挂起巡航广播接收；
- *  - 退出：不恢复导航/音乐，只恢复巡航广播接收。
+ *  - 进入：切换音频源到 CarPlay、停止高德导航、暂停 NUI 音乐/视频、挂起巡航广播接收；
+ *  - 退出：切换音频源到我的音乐、恢复巡航广播接收；导航/音乐不自动恢复。
  */
 object CarPlaySession {
     /** 现代车机 CarPlay 界面所在的包（stage-3 的 /system/app/CarPlay/CarPlay.apk） */

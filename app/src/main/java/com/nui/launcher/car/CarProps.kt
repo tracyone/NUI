@@ -233,7 +233,34 @@ object CarProps {
             }
         putEx(ctx, CABIN, "android.extension.car.CarCabinManagerEx", propBinder, propMgr, handler)
         putEx(ctx, HVAC, "android.extension.car.CarHvacManagerEx", propBinder, propMgr, handler)
+        connectAudioService(ctx, icar, propMgr, handler)
         Log.i(TAG, "连接结果：${managers.keys}")
+    }
+
+    /** 音频扩展服务：getCarService("extended_audio") → ICarAudioEx 代理（用于切换当前音源 LAS） */
+    private fun connectAudioService(ctx: Context, icar: Any?, propMgr: Any, handler: Handler) {
+        val audioBinder = runCatching {
+            icar?.javaClass?.getMethod("getCarService", String::class.java)
+                ?.invoke(icar, "extended_audio") as? IBinder
+        }.getOrNull()
+        if (audioBinder == null) {
+            note("getCarService(extended_audio) 返回 null")
+            return
+        }
+        runCatching {
+            Class.forName("android.extension.car.ICarAudioEx\$Stub")
+                .getMethod("asInterface", IBinder::class.java)
+                .invoke(null, audioBinder)
+        }.onSuccess {
+            if (it != null) {
+                managers[AUDIO] = it
+                return
+            }
+        }.onFailure {
+            note("ICarAudioEx.asInterface 失败：${rootCause(it)}")
+        }
+        // 兜底：直接构造 CarAudioManagerEx（构造失败不影响其它车控管理器）
+        putEx(ctx, AUDIO, "android.extension.car.CarAudioManagerEx", audioBinder, propMgr, handler)
     }
 
     /** 按可赋值性挑 CarClusterManager 的单参构造器（入参类型不一定与 proMgr 的类完全相等） */
@@ -278,7 +305,39 @@ object CarProps {
     private const val CLUSTER = "_cluster"
     private const val CABIN = "cabin"
     private const val HVAC = "hvac"
+    private const val AUDIO = "_audio"
     private const val PROPERTY_MANAGER_KEY = "_property"
+
+    /**
+     * 切换当前音频通道（LAS）。
+     * 原厂 CarAudioServiceEx.setCurrentAudioMode 会执行 selectOutputSource=LAS_* 并更新 audio.current.source；
+     * 它不拉起 App、不抢音频焦点，只负责音频路由，调用方需要配合 MyMusic 的 MODE_CHANGE 广播或 CarPlay 自身音频。
+     */
+    fun setAudioSource(ctx: Context, las: Int): Boolean {
+        val svc = manager(ctx, AUDIO) ?: return false
+        return try {
+            val method = svc.javaClass.getMethod(
+                "setCurrentAudioMode", Int::class.javaPrimitiveType
+            )
+            method.invoke(svc, las)
+            Log.i(TAG, "setAudioSource LAS=$las")
+            true
+        } catch (t: Throwable) {
+            note("setAudioSource($las) 失败：${rootCause(t)}")
+            false
+        }
+    }
+
+    /** 当前音频通道 LAS（调试/验证用）；失败返回 null */
+    fun getAudioSource(ctx: Context): Int? {
+        val svc = manager(ctx, AUDIO) ?: return null
+        return try {
+            (svc.javaClass.getMethod("getCurrentAudioMode").invoke(svc) as? Number)?.toInt()
+        } catch (t: Throwable) {
+            note("getAudioSource 失败：${rootCause(t)}")
+            null
+        }
+    }
 
     /** 给 USB 断电再上电一次（CarPlay 连接前自动重枚举用），成功返回 true */
     @Synchronized
