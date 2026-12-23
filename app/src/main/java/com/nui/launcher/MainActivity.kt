@@ -3740,31 +3740,25 @@ class MainActivity : AppCompatActivity() {
         }
         val effectiveHeight = if (constrained) targetHeight else preferred
         if (::musicHost.isInitialized) {
-            // 音乐区被压缩时：封面交给右侧面板全区域背景（centerCrop 铺满），音乐卡透明
-            musicHost.setExternalCoverMode(constrained)
             musicHost.applyAvailableHeight(effectiveHeight)
         }
-        if (rightPanelAdaptiveActive != constrained) {
-            rightPanelAdaptiveActive = constrained
-            updateRightPanelCoverVisibility()
-            updateRightPanelBackground()
-        }
+        rightPanelAdaptiveActive = constrained
     }
 
-    /** 压缩模式下全区域封面仅在“有封面 + 正处于压缩状态”显示；普通状态保持原音乐卡封面 */
+    /** 有有效封面时始终铺满整个右侧面板（不随导航/压缩状态切换，保持一致） */
     private fun updateRightPanelCoverVisibility() {
         val iv = desktopRightPanelCover ?: return
-        val show = rightPanelAdaptiveActive && rightPanelCoverBitmap != null
-        iv.visibility = if (show) View.VISIBLE else View.GONE
+        iv.visibility = if (rightPanelCoverBitmap != null) View.VISIBLE else View.GONE
     }
 
-    /** 右侧面板背景/音乐卡样式：随主题与自适应状态刷新（压缩时面板半透明压暗/压亮 + 音乐卡透明） */
+    /** 右侧面板背景/音乐卡样式：全区域封面模式下面板加半透明遮罩 + 音乐卡透明；无封面恢复主题默认 */
     private fun updateRightPanelBackground() {
         val rp = desktopRightPanel ?: return
         val p = UiTheme.palette(this)
         val dark = UiTheme.isDark(this)
         val edge = UiTheme.dockStyle(this) == UiTheme.DockStyle.EDGE
-        val panelColor = if (rightPanelAdaptiveActive) {
+        val fullCover = rightPanelCoverBitmap != null
+        val panelColor = if (fullCover) {
             val alpha = if (dark) 0xB8 else 0xA8
             (p.panelBg and 0x00FFFFFF) or (alpha shl 24)
         } else p.panelBg
@@ -3776,7 +3770,7 @@ class MainActivity : AppCompatActivity() {
         (desktopMusicPanel ?: rp.findViewById<MaterialCardView>(R.id.musicPanel))?.let { mp ->
             mp.radius = if (edge) 0f else 24 * resources.displayMetrics.density
             mp.strokeWidth = 0
-            if (rightPanelAdaptiveActive) {
+            if (fullCover) {
                 mp.setCardBackgroundColor(Color.TRANSPARENT)
                 mp.cardElevation = 0f
             } else {
@@ -3794,10 +3788,13 @@ class MainActivity : AppCompatActivity() {
             musicHost.onDestroy()
         }
         musicHost = MusicHost(this, desktopMusicContainer!!)
+        // 封面统一交给右侧面板全区域 ImageView（centerCrop）绘制，音乐容器自身不再铺封面
+        musicHost.setExternalCoverMode(true)
         musicHost.onCoverChanged = { bmp ->
             rightPanelCoverBitmap = bmp
             desktopRightPanelCover?.setImageBitmap(bmp)
             updateRightPanelCoverVisibility()
+            updateRightPanelBackground()
         }
         musicHost.onHideFloat = { mapHost.closeFloat(); musicHost.setMusicFloatVisible(false) }
         musicHost.onShowFloat = {

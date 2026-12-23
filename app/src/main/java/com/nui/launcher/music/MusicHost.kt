@@ -111,6 +111,52 @@ class MusicHost(
     private var externalCoverMode = false
     /** 封面变化回调：MainActivity 用它更新 rightPanelCover（centerCrop，铺满整个右侧面板） */
     var onCoverChanged: ((Bitmap?) -> Unit)? = null
+    /** 判断封面是否可安全显示；返回 null 表示有效，否则返回拒绝原因（供日志诊断） */
+    private fun coverRejectReason(bitmap: Bitmap?): String? {
+        if (bitmap == null) return "null"
+        if (bitmap.isRecycled) return "recycled"
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w < 8 || h < 8) return "too-small ${w}x$h"
+        return try {
+            val readable = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                bitmap.config == Bitmap.Config.HARDWARE
+            ) {
+                bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return null
+            } else bitmap
+            // 缩到 32x32 覆盖整张图，避免逐像素扫大图卡顿，也能保留小面积亮色细节
+            val grid = if (readable.width > 48 || readable.height > 48) {
+                Bitmap.createScaledBitmap(readable, 32, 32, false)
+            } else readable
+            val pixels = IntArray(grid.width * grid.height)
+            grid.getPixels(pixels, 0, grid.width, 0, 0, grid.width, grid.height)
+            if (grid !== readable) grid.recycle()
+            var opaque = 0
+            var maxChannel = 0
+            for (px in pixels) {
+                if (Color.alpha(px) > 16) {
+                    opaque++
+                    maxChannel = maxOf(maxChannel, Color.red(px), Color.green(px), Color.blue(px))
+                }
+            }
+            when {
+                opaque == 0 -> "transparent"
+                maxChannel < 10 -> "pure-black(maxChannel=$maxChannel)"
+                else -> null
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun logRejectedCover(source: String, pkg: String?, title: String?, bitmap: Bitmap?) {
+        val reason = coverRejectReason(bitmap) ?: return
+        val key = "$source|${pkg.orEmpty()}|${title.orEmpty()}|${bitmap?.width}x${bitmap?.height}|$reason"
+        if (key == lastCoverRejectKey) return
+        lastCoverRejectKey = key
+        Log.w(TAG, "忽略无效封面 source=$source pkg=${pkg.orEmpty()} title=\"${title.orEmpty()}\" size=${bitmap?.width}x${bitmap?.height} reason=$reason")
+    }
+
     private fun pauseForTts() {
         val c = currentController ?: return
         val st = c.playbackState ?: return
@@ -244,7 +290,7 @@ class MusicHost(
             if (currentController?.packageName != null && currentController!!.packageName != pkg) return
             val title = i.getStringExtra(MusicListenerService.EXTRA_TITLE)
             val artist = i.getStringExtra(MusicListenerService.EXTRA_ARTIST)
-            val cover = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+            val rawCover = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
                 i.getParcelableExtra(MusicListenerService.EXTRA_COVER, Bitmap::class.java)
             else
                 @Suppress("DEPRECATION") i.getParcelableExtra(MusicListenerService.EXTRA_COVER) as? Bitmap
@@ -254,7 +300,19 @@ class MusicHost(
             if (!artist.isNullOrBlank() && lastArtist.isBlank()) lastArtist = artist
             // 封面只在通知标题与当前歌曲匹配时才设置（避免切歌后收到上一首的通知导致封面张冠李戴）
             val titleMatch = title.isNullOrBlank() || lastTitle.isBlank() || title == lastTitle
-            if (cover != null && lastCover == null && titleMatch) lastCover = cover
+            // 只有真的会采用这张通知封面时才校验；已有封面/标题不匹配时直接跳过，省掉大量重复检查
+            val cover = if (rawCover != null && lastCover == null && titleMatch) {
+                if (coverRejectReason(rawCover) == null) rawCover
+                else {
+                    logRejectedCover("notification", pkg, title, rawCover)
+                    null
+                }
+            } else null
+            if (cover != null) {
+                lastCover = cover
+                lastCoverFromNotify = true
+                lastNotifyCoverTitle = title ?: lastTitle
+            }
             // App 自己给的歌词最准：只要与当前歌匹配就采用（覆盖网易云/QQ 抓词的结果，
             // 解决"网络搜到的歌词经常是别首歌/翻唱版"的问题）
             if (!lyric.isNullOrBlank()) {
@@ -291,6 +349,16 @@ class MusicHost(
     private var lastTitle: String = ""
     private var lastArtist: String = ""
     private var lastCover: android.graphics.Bitmap? = null
+    /** 通知兜底封面所属歌曲标题（切歌时若 MediaSession 尚未给封面，可保留同标题的通知封面） */
+    private var lastNotifyCoverTitle: String = ""
+    /** 无效封面（纯黑/透明/过小）日志去重键 */
+    private var lastCoverRejectKey: String = ""
+    /** 同一条 MediaSession 封面（同一 Bitmap 对象 + 同歌名）只校验一次，避免一次切歌重复校验十几次 */
+    private var lastCheckedArt: Bitmap? = null
+    private var lastCheckedArtTitle: String = ""
+    private var lastCheckedArtReject: String? = null
+    /** 当前 lastCover 是否来自通知兜底（用于决定 metadata 后续给出封面时是否再校验升级） */
+    private var lastCoverFromNotify: Boolean = false
     private var lastLyricRaw: String? = null
     /** 诊断日志去重：title|lyricHash，避免同一份 metadata 在每次 refresh 时刷屏 */
     private var lastLyricSyncKey: String = ""
@@ -642,17 +710,46 @@ class MusicHost(
         val md = controller.metadata
         val newTitle = md?.getString(MediaMetadata.METADATA_KEY_TITLE)
         val newArtist = md?.getString(MediaMetadata.METADATA_KEY_ARTIST)
-        val newArt = md?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
-        val newLyricRaw = lyricFromMetadata(md, controller.packageName ?: "")
-        val newLyricHash = lrcHash(newLyricRaw)
         // 切歌：title 变了就更新缓存，且主动丢掉旧歌词（避免酷我AIDL滞后时张冠李戴）
         val prevTitleSnapshot = lastTitle
         val prevLyricHash = lrcHash(lastLyricRaw)
         val songSwitched = newTitle != null && newTitle.isNotBlank() && newTitle != lastTitle
+        // 部分车机 App（尤其酷我）会把 ALBUM_ART 给成纯黑/透明占位图，或只放在 ART 字段；
+        // 统一过滤无效封面，避免整块面板变成黑块。
+        // 同曲已有有效 metadata 封面时不再重复校验（切歌时 QQ 音乐会连续发 10+ 次 metadata）。
+        val rawArt = md?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+            ?: md?.getBitmap(MediaMetadata.METADATA_KEY_ART)
+        val artTitleKey = newTitle.orEmpty()
+        var newArt: Bitmap? = null
+        if (rawArt != null) {
+            val keepExistingCover = !songSwitched && lastCover != null && !lastCoverFromNotify
+            if (keepExistingCover) {
+                // 保持已验证的封面，跳过校验与替换
+            } else if (rawArt === lastCheckedArt && artTitleKey == lastCheckedArtTitle) {
+                if (lastCheckedArtReject == null) newArt = rawArt
+            } else {
+                val r = coverRejectReason(rawArt)
+                lastCheckedArt = rawArt
+                lastCheckedArtTitle = artTitleKey
+                lastCheckedArtReject = r
+                if (r == null) newArt = rawArt
+            }
+            if (newArt == null && !keepExistingCover) {
+                logRejectedCover("metadata", controller.packageName, newTitle, rawArt)
+            }
+        }
+        val newLyricRaw = lyricFromMetadata(md, controller.packageName ?: "")
+        val newLyricHash = lrcHash(newLyricRaw)
         if (songSwitched) {
             lastTitle = newTitle
             newArtist?.let { lastArtist = it }
-            lastCover = newArt   // 切歌时重置封面：新歌没提供就设 null，让通知兜底获取
+            // 切歌时重置封面：新歌没提供有效封面就设 null，让通知兜底获取；
+            // 但若通知已先一步给出同一首歌的封面，不要在同一首歌首次 render 时把它清掉。
+            val notifyCoverMatches = lastCover != null && lastCoverFromNotify &&
+                lastNotifyCoverTitle.isNotBlank() && lastNotifyCoverTitle == newTitle
+            lastCover = newArt ?: if (notifyCoverMatches) lastCover else null
+            lastCoverFromNotify = if (newArt != null) false else notifyCoverMatches
+            if (newArt != null || !notifyCoverMatches) lastNotifyCoverTitle = ""
             lastCoverSetAt = android.os.SystemClock.elapsedRealtime()   // 记录切歌时刻，进入封面缓冲期
             // 防张冠李戴：酷我改包在自然过渡时会先把上一首的整份 LRC 塞进新歌 metadata
             // （xx.log 21:56:54：Good Time -> Free Loop，recvHash 仍是 Good Time 的 0ab5252d）。
@@ -671,9 +768,12 @@ class MusicHost(
             frozenPosition = -1L
             seekAnchorPos = -1L
         } else {
-            // 同首歌：只更新有值的字段（不覆盖已有封面）
+            // 同首歌：只更新有值的字段（无效封面已在上面被过滤，不会覆盖已有好封面）
             if (newArtist != null) lastArtist = newArtist
-            if (newArt != null) lastCover = newArt
+            if (newArt != null) {
+                lastCover = newArt
+                lastCoverFromNotify = false
+            }
             if (newLyricRaw != null) lastLyricRaw = newLyricRaw
         }
         val title = if (lastTitle.isNotBlank()) lastTitle else "未知歌曲"
@@ -1138,7 +1238,9 @@ class MusicHost(
         currentController?.unregisterCallback(metadataCallback)
         registeredControllers.remove(currentController)
         currentController = null
-        lastTitle = ""; lastArtist = ""; lastCover = null; lastLyricRaw = null
+        lastTitle = ""; lastArtist = ""; lastCover = null; lastNotifyCoverTitle = ""; lastLyricRaw = null
+        lastCheckedArt = null; lastCheckedArtTitle = ""; lastCheckedArtReject = null
+        lastCoverFromNotify = false
         lyrics = emptyList()
         lyricHighlight = -1
         lastSeenState = PlaybackState.STATE_NONE
