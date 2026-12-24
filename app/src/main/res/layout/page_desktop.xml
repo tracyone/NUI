@@ -47,6 +47,16 @@
         android:layout_marginBottom="8dp"
         android:layout_marginEnd="8dp">
 
+        <!-- 原厂天气背景（无封面时铺满右侧面板；有封面时被下面的 rightPanelCover 盖住） -->
+        <ImageView
+            android:id="@+id/rightPanelWeatherBg"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:scaleType="centerCrop"
+            android:contentDescription="@null"
+            android:importantForAccessibility="no"
+            android:visibility="gone" />
+
         <!-- 全区域封面背景：仅右侧空间不足、音乐区被压缩时显示（cover centerCrop 不拉伸，
              铺满整个右侧面板并裁成面板圆角；普通状态隐藏，保持原视觉） -->
         <ImageView
@@ -259,14 +269,34 @@
                 android:textColor="@color/text_secondary"
                 android:layout_marginTop="2dp" />
 
-            <TextView
-                android:id="@+id/weatherText"
+            <LinearLayout
+                android:id="@+id/weatherRow"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:textSize="14sp"
-                android:textColor="@color/text_secondary"
                 android:layout_marginTop="2dp"
-                android:visibility="gone" />
+                android:background="@android:color/transparent"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:visibility="gone">
+
+                <ImageView
+                    android:id="@+id/weatherIcon"
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:layout_marginEnd="4dp"
+                    android:background="@android:color/transparent"
+                    android:contentDescription="@null"
+                    android:importantForAccessibility="no"
+                    android:scaleType="fitCenter" />
+
+                <TextView
+                    android:id="@+id/weatherText"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:background="@android:color/transparent"
+                    android:textSize="14sp"
+                    android:textColor="@color/text_secondary" />
+            </LinearLayout>
         </LinearLayout>
 
         <!-- 音乐区域 -->

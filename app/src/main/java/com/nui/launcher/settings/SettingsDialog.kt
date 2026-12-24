@@ -32,6 +32,7 @@ import com.nui.launcher.car.CarProps
 import com.nui.launcher.car.CarStateVoice
 import com.nui.launcher.car.UsbPhoneAutoPower
 import com.nui.launcher.music.MusicHost
+import com.nui.launcher.weather.WeatherFetcher
 import com.nui.launcher.voice.NuiTts
 
 /** 桌面设置：右侧滑入面板（CarPlay 风格，dock 栏始终可见） */
@@ -440,6 +441,17 @@ class SettingsDialog(context: Context) : Dialog(context) {
             renderAppearance()
             applySettingsTheme()
             (context as? com.nui.launcher.MainActivity)?.refreshForThemeChange()
+        }
+        // 天气源：原车天气源（默认）/ NUI 旧天气源（Open-Meteo）
+        findViewById<View>(R.id.optWeatherSourceCar).setOnClickListener {
+            WeatherFetcher.Source.set(context, WeatherFetcher.Source.CAR)
+            renderAppearance()
+            (context as? com.nui.launcher.MainActivity)?.onWeatherSourceChanged()
+        }
+        findViewById<View>(R.id.optWeatherSourceNui).setOnClickListener {
+            WeatherFetcher.Source.set(context, WeatherFetcher.Source.OPEN_METEO)
+            renderAppearance()
+            (context as? com.nui.launcher.MainActivity)?.onWeatherSourceChanged()
         }
         findViewById<View>(R.id.optDockEdge).setOnClickListener {
             UiTheme.setDockStyle(context, UiTheme.DockStyle.EDGE)
@@ -1376,6 +1388,13 @@ class SettingsDialog(context: Context) : Dialog(context) {
         tvOptDark.setTextColor(p.label)
         tvOptLight.setTextColor(p.label)
         findViewById<TextView>(R.id.tvOptFollowMap).setTextColor(p.label)
+        findViewById<TextView>(R.id.groupTitleWeatherSource).setTextColor(p.value)
+        findViewById<View>(R.id.dividerWeatherSource).setBackgroundColor(p.divider)
+        findViewById<TextView>(R.id.tvOptWeatherSourceCar).setTextColor(p.label)
+        findViewById<TextView>(R.id.tvOptWeatherSourceNui).setTextColor(p.label)
+        findViewById<TextView>(R.id.checkWeatherSourceCar).setTextColor(p.accent)
+        findViewById<TextView>(R.id.checkWeatherSourceNui).setTextColor(p.accent)
+        findViewById<TextView>(R.id.tvWeatherSourceHint).setTextColor(p.value)
         tvOptDockEdge.setTextColor(p.label)
         tvOptDockFloat.setTextColor(p.label)
         tvOptStatusBar.setTextColor(p.label)
@@ -1537,8 +1556,13 @@ class SettingsDialog(context: Context) : Dialog(context) {
         val ds = UiTheme.dockStyle(context)
         checkDockEdge.visibility = if (ds == UiTheme.DockStyle.EDGE) View.VISIBLE else View.GONE
         checkDockFloat.visibility = if (ds == UiTheme.DockStyle.FLOAT) View.VISIBLE else View.GONE
-        checkStatusBar.visibility = if (UiTheme.showStatusBar(context)) View.VISIBLE else View.GONE
+        findViewById<View>(R.id.checkStatusBar).visibility = if (UiTheme.showStatusBar(context)) View.VISIBLE else View.GONE
         checkSystemDock.visibility = if (UiTheme.showSystemDock(context)) View.VISIBLE else View.GONE
+        val ws = WeatherFetcher.Source.current(context)
+        findViewById<View>(R.id.checkWeatherSourceCar).visibility =
+            if (ws == WeatherFetcher.Source.CAR) View.VISIBLE else View.GONE
+        findViewById<View>(R.id.checkWeatherSourceNui).visibility =
+            if (ws == WeatherFetcher.Source.OPEN_METEO) View.VISIBLE else View.GONE
     }
 
     private fun renderVoice() {

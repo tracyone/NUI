@@ -23,6 +23,26 @@ import kotlin.concurrent.thread
  */
 class WeatherFetcher(private val context: Context) {
 
+    /** 天气源：CAR=原车百度车载接口（默认）；OPEN_METEO=NUI 之前使用的公网源（模拟器/Wi-Fi 可用） */
+    enum class Source(val key: String) {
+        CAR("car"),
+        OPEN_METEO("open_meteo");
+
+        companion object {
+            private const val PREFS = "nui_weather"
+            private const val KEY_SOURCE = "source"
+            fun current(ctx: Context): Source {
+                val key = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .getString(KEY_SOURCE, CAR.key)
+                return values().firstOrNull { it.key == key } ?: CAR
+            }
+            fun set(ctx: Context, source: Source) {
+                ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .edit().putString(KEY_SOURCE, source.key).apply()
+            }
+        }
+    }
+
     /** 逐小时预报点 */
     data class HourlyPoint(
         val time: String,          // "HH:00"
@@ -106,8 +126,9 @@ class WeatherFetcher(private val context: Context) {
     /** 刷新间隔：30 分钟 */
     private val refreshInterval = 30 * 60 * 1000L
 
-    /** 百度接口失败时是否回退到 Open-Meteo。车机 SIM 不放行公网，默认关闭；Wi-Fi 调试时可临时打开 */
-    private val ENABLE_OPEN_METEO_FALLBACK = false
+    /** 切换天气源时递增，旧源的请求结果回来后会丢弃并重新拉取 */
+    @Volatile
+    private var generation = 0
 
     private val refreshRunnable = object : Runnable {
         override fun run() {
@@ -119,6 +140,17 @@ class WeatherFetcher(private val context: Context) {
     /** 启动定时刷新 */
     fun start() {
         fetch(force = false)
+        handler.removeCallbacks(refreshRunnable)
+        handler.postDelayed(refreshRunnable, refreshInterval)
+    }
+
+    /** 设置页切换天气源后：丢弃旧缓存和旧请求，立即按新源拉一次并重置定时器 */
+    fun onSourceChanged() {
+        generation++
+        cached = null
+        lastFetchTime = 0
+        handler.removeCallbacks(refreshRunnable)
+        fetch(force = true)
         handler.postDelayed(refreshRunnable, refreshInterval)
     }
 
@@ -138,34 +170,46 @@ class WeatherFetcher(private val context: Context) {
         }
         if (fetching) return
         fetching = true
+        val genAtStart = generation
+        val source = Source.current(context)
 
         thread {
             var info: WeatherInfo? = null
             try {
-                info = fetchFromBaidu()
-            } catch (e: Exception) {
-                Log.w("NUI.Weather", "百度天气解析失败: ${e.message}")
-            }
-            // 百度接口不可用时（接口变更 / 车机处于 Wi-Fi 环境下的异常）可选回退
-            if (info == null && ENABLE_OPEN_METEO_FALLBACK) {
-                try {
-                    info = fetchFromOpenMeteo()
-                } catch (e: Exception) {
-                    Log.w("NUI.Weather", "Open-Meteo 兜底失败: ${e.message}")
+                when (source) {
+                    Source.CAR -> {
+                        try {
+                            info = fetchFromBaidu()
+                        } catch (e: Exception) {
+                            Log.w("NUI.Weather", "原车天气源解析失败: ${e.message}")
+                        }
+                    }
+                    Source.OPEN_METEO -> {
+                        try {
+                            info = fetchFromOpenMeteo()
+                        } catch (e: Exception) {
+                            Log.w("NUI.Weather", "Open-Meteo 请求失败: ${e.message}")
+                        }
+                    }
                 }
+            } finally {
+                fetching = false
             }
-            try {
+            handler.post {
+                // 请求期间用户切换了天气源：丢弃旧结果，立即按新源重拉
+                if (genAtStart != generation) {
+                    fetch(force = true)
+                    return@post
+                }
                 val result = info
                 if (result != null) {
                     cached = result
                     lastFetchTime = System.currentTimeMillis()
-                    handler.post { onWeatherReady?.invoke(result) }
+                    onWeatherReady?.invoke(result)
                 } else {
                     // 有缓存时失败也不清空，界面继续显示旧数据
-                    cached?.let { c -> handler.post { onWeatherReady?.invoke(c) } }
+                    cached?.let { c -> onWeatherReady?.invoke(c) }
                 }
-            } finally {
-                fetching = false
             }
         }
     }

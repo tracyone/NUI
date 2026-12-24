@@ -70,6 +70,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var wallpaper: WallpaperController
     private lateinit var weatherFetcher: WeatherFetcher
     private var weatherText: android.widget.TextView? = null
+    private var weatherRow: View? = null
+    private var weatherIcon: android.widget.ImageView? = null
+    private var rightPanelWeatherBg: android.widget.ImageView? = null
     /** 桌面全屏透明天气动画层（叠加在壁纸/界面上方，跟随实时天气） */
     private lateinit var weatherLayer: WeatherSurfaceView
     /** 桌面天气语音播报（首次获取 + 重大天气突发） */
@@ -1475,9 +1478,71 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** NUI 原有白色矢量天气图标（按天气码映射） */
+    private fun weatherIconRes(code: Int): Int = when (code) {
+        0 -> R.drawable.ic_weather_sunny
+        1, 2 -> R.drawable.ic_weather_partly
+        3 -> R.drawable.ic_weather_cloudy
+        45, 48 -> R.drawable.ic_weather_fog
+        51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82 -> R.drawable.ic_weather_rain
+        71, 73, 75, 77, 85, 86 -> R.drawable.ic_weather_snow
+        95, 96, 99 -> R.drawable.ic_weather_thunder
+        else -> R.drawable.ic_weather_default
+    }
+
+    /** 设置页切换天气源后：清掉旧展示并立即按新源重新拉取 */
+    fun onWeatherSourceChanged() {
+        updateDesktopWeather(null)
+        updateMinusWeather(null)
+        if (::weatherFetcher.isInitialized) weatherFetcher.onSourceChanged()
+    }
+
+    /** 原厂天气背景图映射（原车 HumaxClimate 天气小组件的 7 张背景） */
+    private fun weatherBgRes(info: WeatherFetcher.WeatherInfo): Int = when (info.weatherCode) {
+        0 -> R.drawable.weather_bg_sunny
+        1, 2, 3 -> R.drawable.weather_bg_cloudy
+        45, 48 -> R.drawable.weather_bg_fog
+        in 51..67, in 80..82 -> R.drawable.weather_bg_rainy
+        in 71..77, 85, 86 -> R.drawable.weather_bg_snow
+        in 95..99 -> R.drawable.weather_bg_rainy
+        else -> when {
+            info.description.contains("风") -> R.drawable.weather_bg_wind
+            else -> R.drawable.weather_bg_haze
+        }
+    }
+
+    /** 桌面右侧面板时间下方的天气行：NUI 矢量天气图标（蓝色）+ 城市/温度/描述；同时刷新音乐卡无封面时的原厂天气背景。 */
+    private fun updateDesktopWeather(info: WeatherFetcher.WeatherInfo?) {
+        val row = weatherRow ?: return
+        if (info == null) {
+            row.visibility = View.GONE
+            rightPanelWeatherBg?.visibility = View.GONE
+            rightPanelWeatherBg?.setImageDrawable(null)
+            updateRightPanelBackground()
+            return
+        }
+        val parts = mutableListOf<String>()
+        if (info.city.isNotBlank()) parts.add(info.city)
+        parts.add("${info.temperature.toInt()}°")
+        if (info.description.isNotBlank()) parts.add(info.description)
+        weatherText?.text = parts.joinToString("  ")
+        weatherIcon?.setImageResource(weatherIconRes(info.weatherCode))
+        // 白色矢量图标统一染成天气蓝，避免之前跟随文字 tint 成纯黑
+        weatherIcon?.setColorFilter(0xFF6AA8EE.toInt())
+        if (navInfoHost?.isNavActive() != true) row.visibility = View.VISIBLE
+        // 右侧面板整块铺原厂天气图（无音乐封面时可见；有封面时 rightPanelCover 在上层遮挡）
+        // 原厂图自带约 58% 透明，先垫一层同主题底色避免直接被壁纸穿透“看不见”
+        rightPanelWeatherBg?.let { bg ->
+            bg.setImageResource(weatherBgRes(info))
+            bg.setBackgroundColor(if (UiTheme.isDark(this)) 0xFF1A1F26.toInt() else 0xFFF2F3F5.toInt())
+            bg.alpha = 1f
+            bg.visibility = View.VISIBLE
+        }
+        updateRightPanelBackground()
+    }
+
     /**
-     * 刷新负一屏大时钟里的天气行：图标 + `珠海 15° 大雨 14°~18°`。
-     * 图标使用透明底矢量 drawable（车机缺彩色 emoji 字体，emoji 会显示成方块）。
+     * 刷新负一屏大时钟里的天气行：NUI 矢量天气图标 + `珠海 15° 大雨 14°~18°`。
      * 无天气数据时整行 GONE（不占位、不影响时钟布局）。
      */
     private fun updateMinusWeather(info: WeatherFetcher.WeatherInfo?) {
@@ -1496,16 +1561,7 @@ class MainActivity : AppCompatActivity() {
         if (hi > lo) parts.add("$lo°~$hi°")
         tv.text = parts.joinToString("  ")
         minusRoot?.findViewById<ImageView>(R.id.minusWeatherIcon)?.setImageResource(
-            when (info.weatherCode) {
-                0 -> R.drawable.ic_weather_sunny
-                1, 2 -> R.drawable.ic_weather_partly
-                3 -> R.drawable.ic_weather_cloudy
-                45, 48 -> R.drawable.ic_weather_fog
-                51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82 -> R.drawable.ic_weather_rain
-                71, 73, 75, 77, 85, 86 -> R.drawable.ic_weather_snow
-                95, 96, 99 -> R.drawable.ic_weather_thunder
-                else -> R.drawable.ic_weather_default
-            }
+            weatherIconRes(info.weatherCode)
         )
         row.visibility = View.VISIBLE
     }
@@ -2139,8 +2195,13 @@ class MainActivity : AppCompatActivity() {
         if (navInfoHost != null) {
             navInfoHost?.rebind(desktopNavInfoOverlay!!, desktopLightBar)
         }
+        weatherRow = v.findViewById(R.id.weatherRow)
+        weatherIcon = v.findViewById(R.id.weatherIcon)
         weatherText = v.findViewById(R.id.weatherText)
-        weatherText?.setOnClickListener { startActivity(Intent(this, WeatherActivity::class.java)) }
+        rightPanelWeatherBg = v.findViewById(R.id.rightPanelWeatherBg)
+        weatherRow?.setOnClickListener { startActivity(Intent(this, WeatherActivity::class.java)) }
+        // 页面晚于天气回调建立时（如重建）直接用缓存天气补一次
+        if (::weatherFetcher.isInitialized) updateDesktopWeather(weatherFetcher.current)
         bindNavFavoriteClick()
         if (!page0Ready) {
             page0Ready = true
@@ -2395,13 +2456,10 @@ class MainActivity : AppCompatActivity() {
         // 天气：初始化并设置回调，获取到天气后更新桌面天气文字/动画层/语音播报
         weatherFetcher = WeatherFetcher(this)
         weatherFetcher.onWeatherReady = { info ->
-            weatherText?.text = "${info.city}  ${info.icon}  ${info.temperature.toInt()}°  ${info.description}"
+            // 右侧面板时间下方的天气行（透明底矢量图标 + 文本，不再用 emoji）
+            updateDesktopWeather(info)
             // 负一屏大时钟里的天气行（城市/温度/描述/今日温度区间）
             updateMinusWeather(info)
-            // 导航中天气区域让位给导航卡：天气文字不显示，导航结束由 NavInfoHost 恢复
-            if (navInfoHost?.isNavActive() != true) {
-                weatherText?.visibility = android.view.View.VISIBLE
-            }
             if (::weatherLayer.isInitialized) {
                 weatherLayer.effect = WeatherSurfaceView.effectFor(info.weatherCode)
                 weatherLayer.isDay = info.isDay == 1
@@ -3004,6 +3062,11 @@ class MainActivity : AppCompatActivity() {
         // 壁纸切换后圆角遮罩要重绘（四角楔形是用壁纸像素填充的）
         if (::mapHost.isInitialized) mapHost.refreshCornerMask()
         if (::musicHost.isInitialized) musicHost.refresh()
+        // 天气背景底垫色跟随外观（原厂图自带透明，避免直接透出壁纸）
+        rightPanelWeatherBg?.let { bg ->
+            bg.alpha = 1f
+            bg.setBackgroundColor(if (UiTheme.isDark(this)) 0xFF1A1F26.toInt() else 0xFFF2F3F5.toInt())
+        }
         navInfoHost?.applyTheme()
         // 强制整个窗口重排+重绘：高德外观广播期间窗口未 relayout 时，
         // 仅改 View 属性（background/color）不会触发屏幕更新（此现象已复现）。
@@ -3817,10 +3880,16 @@ class MainActivity : AppCompatActivity() {
         val dark = UiTheme.isDark(this)
         val edge = UiTheme.dockStyle(this) == UiTheme.DockStyle.EDGE
         val fullCover = rightPanelCoverBitmap != null
-        val panelColor = if (fullCover) {
-            val alpha = if (dark) 0xB8 else 0xA8
-            (p.panelBg and 0x00FFFFFF) or (alpha shl 24)
-        } else p.panelBg
+        val weatherBg = rightPanelWeatherBg?.visibility == View.VISIBLE
+        val panelColor = when {
+            fullCover -> {
+                val alpha = if (dark) 0xB8 else 0xA8
+                (p.panelBg and 0x00FFFFFF) or (alpha shl 24)
+            }
+            // 显示原厂天气背景时减薄面板遮罩，别把背景图压没了
+            weatherBg -> (p.panelBg and 0x00FFFFFF) or (0x33 shl 24)
+            else -> p.panelBg
+        }
         desktopRightPanelContent?.background = GradientDrawable().apply {
             setColor(panelColor)
             cornerRadius = if (edge) 0f else 24 * resources.displayMetrics.density

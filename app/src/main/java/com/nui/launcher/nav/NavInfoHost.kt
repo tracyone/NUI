@@ -109,8 +109,8 @@ class NavInfoHost(
         val dockSpeedBox: View? = barParent?.findViewById(R.id.minusSpeedBox)
         val dockSpeed: TextView? = barParent?.findViewById(R.id.minusSpeed)
         val dockLimit: TextView? = barParent?.findViewById(R.id.minusLimit)
-        // 天气文字仅 page0 右侧面板存在（导航时占用其位置）；负一屏树内无此 id → null
-        val weather: View? = (root.parent as? ViewGroup)?.findViewById(R.id.weatherText)
+        // 天气整行（时间下方：透明底图标 + 文字）仅 page0 右侧面板存在（导航时占用其位置）；负一屏树内无此 id → null
+        val weather: View? = (root.parent as? ViewGroup)?.findViewById(R.id.weatherRow)
     }
 
     /** 当前已附加的全部卡片（仅桌面页 page=1；负一屏不显示导航信息） */

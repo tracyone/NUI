@@ -190,4 +190,8 @@
     <string name="climate_app_name">空调</string>
     <string name="climate_open_failed">未找到空调面板，本车机可能不支持</string>
     <string name="climate_close_needs_accessibility">关闭空调需要开启「NUI 语音感知」无障碍服务</string>
+    <string name="weather_source_group">天气源</string>
+    <string name="weather_source_car">原车天气源（默认）</string>
+    <string name="weather_source_nui">NUI 旧天气源（Open-Meteo）</string>
+    <string name="weather_source_hint">原车天气源使用车机自带的百度车载天气接口；NUI 旧天气源走公网 Open-Meteo，适合 Wi-Fi 或模拟器环境</string>
 </resources>

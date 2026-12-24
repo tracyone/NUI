@@ -2000,6 +2000,101 @@
                             android:visibility="gone" />
                     </LinearLayout>
 
+                    <!-- 天气源分组 -->
+                    <TextView
+                        android:id="@+id/groupTitleWeatherSource"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="20dp"
+                        android:text="@string/weather_source_group"
+                        android:textColor="@color/settings_group_title"
+                        android:textSize="14sp" />
+
+                    <View
+                        android:id="@+id/dividerWeatherSource"
+                        android:layout_width="match_parent"
+                        android:layout_height="1dp"
+                        android:layout_marginTop="12dp"
+                        android:layout_marginBottom="16dp"
+                        android:background="@color/settings_divider" />
+
+                    <LinearLayout
+                        android:id="@+id/optWeatherSourceCar"
+                        android:layout_width="match_parent"
+                        android:layout_height="56dp"
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:background="@drawable/bg_settings_row_ripple"
+                        android:paddingStart="8dp"
+                        android:paddingEnd="8dp">
+
+                        <TextView
+                            android:id="@+id/tvOptWeatherSourceCar"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="@string/weather_source_car"
+                            android:textColor="@color/settings_label"
+                            android:textSize="17sp" />
+
+                        <TextView
+                            android:id="@+id/checkWeatherSourceCar"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="✓"
+                            android:textColor="@color/settings_btn_text"
+                            android:textSize="20sp"
+                            android:visibility="gone" />
+                    </LinearLayout>
+
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="1dp"
+                        android:background="@color/settings_divider" />
+
+                    <LinearLayout
+                        android:id="@+id/optWeatherSourceNui"
+                        android:layout_width="match_parent"
+                        android:layout_height="56dp"
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:background="@drawable/bg_settings_row_ripple"
+                        android:paddingStart="8dp"
+                        android:paddingEnd="8dp">
+
+                        <TextView
+                            android:id="@+id/tvOptWeatherSourceNui"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="@string/weather_source_nui"
+                            android:textColor="@color/settings_label"
+                            android:textSize="17sp" />
+
+                        <TextView
+                            android:id="@+id/checkWeatherSourceNui"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="✓"
+                            android:textColor="@color/settings_btn_text"
+                            android:textSize="20sp"
+                            android:visibility="gone" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/tvWeatherSourceHint"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:layout_marginBottom="8dp"
+                        android:text="@string/weather_source_hint"
+                        android:textColor="@color/settings_value"
+                        android:textSize="13sp" />
+
                     <!-- Dock 形态分组 -->
                     <TextView
                         android:id="@+id/groupTitleDock"
