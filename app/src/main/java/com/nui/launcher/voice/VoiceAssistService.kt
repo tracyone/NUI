@@ -46,6 +46,8 @@ class VoiceAssistService : AccessibilityService() {
         /** 关语音窗口只按一次 BACK：连发多次时，第一下关掉窗口后前台已经是下面那个应用，
          *  而窗口事件/root 节点有 200ms 级延迟，第二下就会打进高德——导航中等于退出导航。 */
         private const val CLOSE_VOICE_DELAY_MS = 120L
+        /** 夏天模式发 BACK 后语音窗口仍在时，等这么久再用 HOME 兜底回桌面 */
+        private const val SUMMER_HOME_FALLBACK_MS = 600L
         /** 兜底轮询间隔：常驻进程的语音窗口复用时不发 WINDOW_STATE_CHANGED，只有事件流会漏检 */
         private const val WATCH_MS = 500L
         /** CarPlay 窗口状态刷新防抖：窗口切换事件后等窗口列表稳定再查 */
@@ -298,11 +300,15 @@ class VoiceAssistService : AccessibilityService() {
         if (cmd is VoiceCommand.SummerMode && !VoiceAssistBus.active) {
             announceSummerModeIfPending()
         }
-        // 导航类（含结束导航）：抢在语音助手自己拉起地图之前，把它自己的界面关掉
+        // 导航类（含结束导航）抢在语音助手自己拉起地图前关掉它
         if (cmd is VoiceCommand.NaviHome || cmd is VoiceCommand.NaviCompany ||
             cmd is VoiceCommand.NaviSearch || cmd is VoiceCommand.NaviStop
         ) {
             closeVoiceWindowSoon()
+        } else if (cmd is VoiceCommand.SummerMode) {
+            // 夏天模式需要明确回到桌面；语音助手可能吞掉第一次 BACK，再 HOME 兜底。
+            // TTS 仍由 endRunnable 在语音窗口真正退出后播报。
+            closeSummerVoiceWindowSoon()
         }
     }
 
@@ -397,8 +403,29 @@ class VoiceAssistService : AccessibilityService() {
     /** 只在语音助手仍在前台时发返回，别把已经把别的应用拉到前台的情况误伤 */
     private fun closeVoiceWindowSoon() {
         handler.postDelayed({
+            if (!voiceSessionAlive()) {
+                Log.i(TAG, "close voice window skipped: already gone")
+                return@postDelayed
+            }
             performGlobalAction(GLOBAL_ACTION_BACK)
             Log.i(TAG, "close voice window")
+        }, CLOSE_VOICE_DELAY_MS)
+    }
+
+    /** 夏天模式：先按 BACK 收起语音助手；若它仍停留，再按 HOME 保证回到桌面主界面 */
+    private fun closeSummerVoiceWindowSoon() {
+        handler.postDelayed({
+            if (!voiceSessionAlive()) {
+                Log.i(TAG, "summer close voice: already gone")
+                return@postDelayed
+            }
+            val backOk = performGlobalAction(GLOBAL_ACTION_BACK)
+            Log.i(TAG, "summer close voice: back=$backOk")
+            handler.postDelayed({
+                if (!voiceSessionAlive()) return@postDelayed
+                val homeOk = performGlobalAction(GLOBAL_ACTION_HOME)
+                Log.i(TAG, "summer close voice: still alive, home=$homeOk")
+            }, SUMMER_HOME_FALLBACK_MS)
         }, CLOSE_VOICE_DELAY_MS)
     }
 
