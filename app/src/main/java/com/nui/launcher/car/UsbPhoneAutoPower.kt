@@ -19,16 +19,18 @@ import java.util.concurrent.TimeUnit
 /**
  * CarPlay 自动开关电：NUI 启动后首次检测到手机接入，
  * 且 sys.usb.config / sys.usb.state 稳定处于 carplay_connect 1.2 秒后，
- * 执行一次 USB 断电→上电；成功后本进程不再触发。
+ * 执行一次 USB 断电→上电；成功后本次开机不再触发。
  *
  * 车机在 CarPlay 模式下是 USB device（gadget），UsbManager host 设备列表通常为空，
  * 因此同时参考 UsbManager / attach 广播、UDC 状态以及 sys.usb.* 属性。
- * 启动时手机已连接则跳过本次，等下一次重新插入再触发。
+ * 该固件首次连接 CarPlay 不稳定，车机启动后需要带手机做一次 USB 断电重连；
+ * 因此启动时手机已连接也照样等待 carplay_connect 后执行一次，每次开机只执行一次。
  */
 object UsbPhoneAutoPower {
     private const val TAG = "NuiUsbAutoPower"
     private const val PREFS = "nui_car_auto"
     private const val KEY_ENABLED = "carplay_auto_usb_power"
+    private const val KEY_EXECUTED_BOOT = "carplay_auto_usb_executed_boot"
     private const val APPLE_VENDOR_ID = 0x05AC
 
     private const val POLL_MS = 400L
@@ -49,7 +51,6 @@ object UsbPhoneAutoPower {
     @Volatile private var lastAttachDevice: UsbDevice? = null
     @Volatile private var lastAttachAt = 0L
     @Volatile private var baselineInitialized = false
-    @Volatile private var firstConnectionArmed = false
     @Volatile private var reflectionBlocked = false
 
     private var sysPropGet: Method? = null
@@ -71,7 +72,13 @@ object UsbPhoneAutoPower {
         if (!started) return
         synchronized(this) {
             if (enabled && !executed) {
-                startMonitoringLocked(app)
+                if (wasExecutedThisBoot(app)) {
+                    executed = true
+                    Log.i(TAG, "本次开机已执行过 USB 断电重连，不再重复")
+                    stopMonitoringLocked("已执行成功，停止轮询")
+                } else {
+                    startMonitoringLocked(app)
+                }
             } else {
                 stopMonitoringLocked(if (!enabled) "开关关闭，停止轮询" else "已执行成功，停止轮询")
             }
@@ -90,7 +97,12 @@ object UsbPhoneAutoPower {
         }.onFailure { Log.w(TAG, "SystemProperties 反射不可用：${it.message}") }
 
         if (isEnabled(app) && !executed) {
-            startMonitoringLocked(app)
+            if (wasExecutedThisBoot(app)) {
+                executed = true
+                Log.i(TAG, "本次开机已执行过 USB 断电重连，不再重复")
+            } else {
+                startMonitoringLocked(app)
+            }
         } else {
             Log.i(TAG, "开关已关闭，不启动轮询")
         }
@@ -212,18 +224,14 @@ object UsbPhoneAutoPower {
 
             if (!baselineInitialized) {
                 baselineInitialized = true
-                firstConnectionArmed = !physicallyAttached
                 Log.i(
                     TAG,
-                    if (physicallyAttached) "启动时手机已连接，跳过本次，等待下次重新插入"
+                    if (physicallyAttached) "启动时手机已连接，等待 carplay_connect 后执行一次开关电"
                     else "等待首次手机接入"
                 )
-            } else if (!physicallyAttached && !executed && !running && !firstConnectionArmed) {
-                firstConnectionArmed = true
-                Log.i(TAG, "检测到手机已断开，下一次接入将触发")
             }
 
-            val ready = firstConnectionArmed && physicallyAttached && carplayLinked
+            val ready = physicallyAttached && carplayLinked
             if (!ready) {
                 if (candidateAt != 0L) Log.i(TAG, "carplay_connect 状态消失，取消本次断电")
                 candidateAt = 0L
@@ -259,6 +267,7 @@ object UsbPhoneAutoPower {
             try {
                 if (CarProps.cycleUsbPower(ctx)) {
                     executed = true
+                    markExecutedThisBoot(ctx)
                     Log.i(TAG, "USB 断电重连成功")
                     stopMonitoring("已执行成功，停止轮询")
                 } else {
@@ -374,6 +383,25 @@ object UsbPhoneAutoPower {
         } catch (_: Throwable) {
             WATCH_PROPS.associateWith { "" }
         }
+    }
+
+    /** 当前这次开机的标识：优先 /proc 的 boot_id，读不到则用开机时刻兜底 */
+    private fun currentBootToken(): String {
+        val bootId = runCatching {
+            File("/proc/sys/kernel/random/boot_id").readText().trim()
+        }.getOrNull()
+        if (!bootId.isNullOrEmpty()) return bootId
+        val bootAt = System.currentTimeMillis() - SystemClock.elapsedRealtime()
+        return "boot_at:$bootAt"
+    }
+
+    private fun wasExecutedThisBoot(ctx: Context): Boolean =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_EXECUTED_BOOT, null) == currentBootToken()
+
+    private fun markExecutedThisBoot(ctx: Context) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_EXECUTED_BOOT, currentBootToken()).apply()
     }
 
     private fun udcState(): String {
