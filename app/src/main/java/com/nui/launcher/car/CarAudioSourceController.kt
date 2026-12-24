@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * CarPlay 界面进出时切换车机音频源：
@@ -30,33 +31,55 @@ object CarAudioSourceController {
         Thread(r, "nui-audio-source").apply { isDaemon = true }
     }
 
+    /** NUI 进程内首次播放音乐前只检查一次音频源 */
+    private val firstPlaySourceChecked = AtomicBoolean(false)
+
     fun onCarPlayForegroundChanged(ctx: Context, foreground: Boolean) {
         val appCtx = ctx.applicationContext
         executor.execute {
             if (CarPlaySession.isForeground != foreground) return@execute
-            if (foreground) switchToCarPlay(appCtx) else switchToMyMusic(appCtx)
+            if (foreground) switchToCarPlay(appCtx) else switchToMyMusic(appCtx, "CarPlay 退出")
         }
     }
 
+    /**
+     * NUI 第一次尝试播放音乐：检查当前音频通道，不是我的音乐（LAS_USB=3）则切换过去。
+     * 整个进程只执行一次，后续播放不再重复查询/切换。
+     */
+    @Synchronized
+    fun ensureMyMusicSourceOnFirstPlay(ctx: Context) {
+        if (!firstPlaySourceChecked.compareAndSet(false, true)) return
+        val appCtx = ctx.applicationContext
+        val current = CarProps.getAudioSource(appCtx)
+        if (current == LAS_USB) {
+            Log.i(TAG, "首次播放音乐：当前已是我的音乐 LAS=$current")
+            return
+        }
+        Log.i(TAG, "首次播放音乐：当前音频源 LAS=${current ?: "unknown"} 不是我的音乐，切换")
+        switchToMyMusic(appCtx, "首次播放音乐")
+    }
+
+    @Synchronized
     private fun switchToCarPlay(ctx: Context) {
         val ok = CarProps.setAudioSource(ctx, LAS_CARLIFE_MEDIA)
         Log.i(TAG, "CarPlay 前台：切换音频源到 LAS_CARLIFE_MEDIA($LAS_CARLIFE_MEDIA) ok=$ok")
     }
 
-    private fun switchToMyMusic(ctx: Context) {
+    @Synchronized
+    private fun switchToMyMusic(ctx: Context, reason: String) {
         val intent = Intent(ACTION_MODE_CHANGE_MY_MUSIC).apply {
             component = ComponentName(MY_MUSIC_PACKAGE, MY_MUSIC_RECEIVER)
             putExtra("change_option", false)
             addFlags(Intent.FLAG_RECEIVER_FOREGROUND or Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
         }
         val sent = runCatching { ctx.sendBroadcast(intent); true }.getOrElse { t ->
-            Log.w(TAG, "CarPlay 退出：发送我的音乐 MODE_CHANGE 失败：${t.message}")
+            Log.w(TAG, "$reason：发送我的音乐 MODE_CHANGE 失败：${t.message}")
             false
         }
         val routeOk = CarProps.setAudioSource(ctx, LAS_USB)
         Log.i(
             TAG,
-            "CarPlay 退出：切换音频源到我的音乐 broadcast=$sent routeOk=$routeOk " +
+            "$reason：切换音频源到我的音乐 broadcast=$sent routeOk=$routeOk " +
                 "currentLas=${CarProps.getAudioSource(ctx)}"
         )
     }

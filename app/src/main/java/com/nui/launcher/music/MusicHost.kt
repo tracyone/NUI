@@ -32,6 +32,7 @@ import androidx.localbroadcastmanager.content.LocalBroadcastManager
 import android.content.BroadcastReceiver
 import android.content.IntentFilter
 import com.nui.launcher.AutoReturn
+import com.nui.launcher.car.CarAudioSourceController
 import com.nui.launcher.UiTheme
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -615,6 +616,7 @@ class MusicHost(
         val returnDelayMs = ((returnSec - delaySec).coerceAtLeast(1)) * 1000L
         Log.i(TAG, "自动启动音乐 $pkg，延迟 $delaySec 秒，返回时刻 $returnSec 秒")
         handler.postDelayed({
+            prepareAudioSourceForFirstPlay()
             launchPreferredApp(autoReturn = true, returnDelayMs = returnDelayMs)
             // 启动后等 App 冷启动 + MediaSession 就绪，再补一次 play 开始播放；
             // 车机音乐 App 冷启动慢，双保险：8 秒、12 秒各试一次（已播放则跳过）。
@@ -629,6 +631,7 @@ class MusicHost(
         val bound = prefs.getString(KEY_APP, null) ?: return
         if (c.packageName != bound) return
         if (isPlaying(c.playbackState)) return
+        prepareAudioSourceForFirstPlay()
         userPaused = false
         runCatching { c.transportControls.play() }
         Log.i(TAG, "自动启动后开始播放 ${c.packageName}")
@@ -1188,6 +1191,7 @@ class MusicHost(
      * 拉回桌面后再补一次 play。进程内对同一个 App 只自动拉起一次，避免点一次弹一次。
      */
     private fun playOrPrime(c: MediaController) {
+        prepareAudioSourceForFirstPlay()
         userPaused = false
         c.transportControls.play()
         handler.postDelayed({
@@ -1278,6 +1282,7 @@ class MusicHost(
         if (userPaused) return
         // 双保险：用户 2s 内手动暂停过也直接放弃（cancelAllAuto 后这里基本不会走到）
         if (System.currentTimeMillis() - lastUserPauseAt < 2000L) return
+        prepareAudioSourceForFirstPlay()
         runCatching { controller.transportControls.play() }
             .onFailure { Log.w(TAG, "自动恢复 play() 失败: ${it.message}") }
         // 只 play 一次，2s 后仅做判定，不再重试。
@@ -1337,8 +1342,15 @@ class MusicHost(
             setColorFilter(p.textSecondary)
         }, LinearLayout.LayoutParams(dp(40), dp(40)).apply { bottomMargin = dp(6) })
         // 提示文案去掉（"点击打开音乐"这类占位文字太丑），只保留整卡点击行为：
-        // 已授权 → 启动绑定的音乐 App；未授权 → 弹权限申请
-        v.setOnClickListener { if (hasPermission) launchPreferredApp() else requestPermission() }
+        // 已授权 → 检查音频源并启动绑定的音乐 App；未授权 → 弹权限申请
+        v.setOnClickListener {
+            if (hasPermission) {
+                prepareAudioSourceForFirstPlay()
+                launchPreferredApp()
+            } else {
+                requestPermission()
+            }
+        }
         v.setOnLongClickListener { pickPreferredApp(); true }
         container.addView(v)
         // 清空负一屏音乐区
@@ -1507,6 +1519,8 @@ class MusicHost(
     fun onPlayPressed() {
         val c = currentController
         if (c != null) { togglePlay(); return }
+        // 没有会话时按播放会拉起绑定音乐 App，也算一次播放尝试
+        prepareAudioSourceForFirstPlay()
         if (hasPermission) launchPreferredApp() else requestPermission()
     }
 
@@ -1518,10 +1532,17 @@ class MusicHost(
                 userPause()
                 c.transportControls.pause()
             } else {
+                prepareAudioSourceForFirstPlay()
                 userPaused = false
                 c.transportControls.play()
             }
         }
+    }
+
+    /** 首次尝试在 NUI 播放音乐前检查/切换到“我的音乐”音频源（进程内只执行一次） */
+    private fun prepareAudioSourceForFirstPlay() {
+        runCatching { CarAudioSourceController.ensureMyMusicSourceOnFirstPlay(context.applicationContext) }
+            .onFailure { Log.w(TAG, "首次播放音乐检查音频源失败: ${it.message}") }
     }
 
     /** 跳转到指定播放位置（毫秒） */
