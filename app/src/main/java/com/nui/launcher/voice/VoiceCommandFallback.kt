@@ -50,6 +50,18 @@ object VoiceCommandFallback {
             is VoiceCommand.NaviSearch -> search(app, command.dest)
             VoiceCommand.NaviStop -> NavHost.stopNavigation(app)
             is VoiceCommand.OpenApp -> VoiceAppLauncher.launch(app, command.name)
+            VoiceCommand.OpenLauncherSettings -> {
+                val intent = Intent(app, com.nui.launcher.MainActivity::class.java).apply {
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                            Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    )
+                    putExtra(com.nui.launcher.MainActivity.EXTRA_OPEN_SETTINGS, true)
+                }
+                runCatching { app.startActivity(intent) }
+                    .onFailure { Log.w(TAG, "打开桌面设置失败: ${it.message}") }
+            }
             VoiceCommand.SummerMode -> {
                 CarProps.armSummerMode(app)
                 NuiToast.show(app, "夏天模式已开启：下次锁车四窗留缝（仅一次）", Toast.LENGTH_LONG)

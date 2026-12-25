@@ -461,6 +461,9 @@ class VoiceAssistService : AccessibilityService() {
             // 夏天模式需要明确回到桌面；语音助手可能吞掉第一次 BACK，再 HOME 兜底。
             // TTS 仍由 endRunnable 在语音窗口真正退出后播报。
             closeSummerVoiceWindowSoon()
+        } else if (cmd is VoiceCommand.OpenLauncherSettings) {
+            // 收起语音窗口，露出 NUI 的桌面设置弹窗
+            closeVoiceWindowSoon()
         }
     }
 

@@ -80,6 +80,8 @@ class MainActivity : AppCompatActivity() {
 
     /** 当前打开的桌面设置面板（选壁纸返回后刷新状态） */
     private var settingsDialog: com.nui.launcher.settings.SettingsDialog? = null
+    /** 通过显式 Intent 请求打开桌面设置（语音指令兜底拉起 Activity 时使用） */
+    private var pendingOpenSettings = false
 
     /** 车控音频文件选择回调（系统文件浏览器返回） */
     private var pendingVoiceAudioPick: ((android.net.Uri?, String) -> Unit)? = null
@@ -380,6 +382,9 @@ class MainActivity : AppCompatActivity() {
     private var pageBeforeLaunch = 0
 
     companion object {
+
+        /** 显式打开 NUI 桌面设置弹窗的 Intent extra（供语音指令兜底拉起） */
+        const val EXTRA_OPEN_SETTINGS = "com.nui.launcher.extra.OPEN_SETTINGS"
 
         /** CarPlay 连接占位刷新间隔；轮询仅在 NUI 前台进行 */
         private const val CARPLAY_LINK_POLL_MS = 2000L
@@ -2618,6 +2623,11 @@ class MainActivity : AppCompatActivity() {
             Log.i(TAG_SCREEN, "onCreate: 当前屏幕已熄灭，补执行熄屏屏蔽")
             onScreenOff()
         }
+        if (intent?.getBooleanExtra(EXTRA_OPEN_SETTINGS, false) == true) {
+            intent.removeExtra(EXTRA_OPEN_SETTINGS)
+            if (binding.viewPager.currentItem != 1) binding.viewPager.setCurrentItem(1, false)
+            pendingOpenSettings = true
+        }
     }
 
     /** 收到 ACTION_SCREEN_OFF：停止任何播放、关闭悬浮地图、禁止闲置自动进入负一屏 */
@@ -2959,6 +2969,13 @@ class MainActivity : AppCompatActivity() {
                 android.util.Log.d("NUI.Main", "onNewIntent: HOME -> dismiss settings")
             }
         }
+        if (intent.getBooleanExtra(EXTRA_OPEN_SETTINGS, false)) {
+            intent.removeExtra(EXTRA_OPEN_SETTINGS)
+            launchedExternalApp = false
+            if (binding.viewPager.currentItem != 1) binding.viewPager.setCurrentItem(1, false)
+            pendingOpenSettings = true
+            return
+        }
         // 地图（高德）自动返回：只保持当前 page，不切 page0/page1，也不做外部返回恢复
         if (intent.getBooleanExtra(com.nui.launcher.map.MapHost.EXTRA_AUTO_BACK, false)) {
             launchedExternalApp = false
@@ -3111,6 +3128,10 @@ class MainActivity : AppCompatActivity() {
                     minusVideo?.forceRestart()
                 }
             }
+        }
+        if (pendingOpenSettings) {
+            pendingOpenSettings = false
+            openDesktopSettings()
         }
     }
 
@@ -3806,6 +3827,7 @@ class MainActivity : AppCompatActivity() {
                 if (::navHost.isInitialized) navHost.naviStop()
                 else com.nui.launcher.nav.NavHost.stopNavigation(this)
             is com.nui.launcher.voice.VoiceCommand.OpenApp -> launchAppByName(command.name)
+            com.nui.launcher.voice.VoiceCommand.OpenLauncherSettings -> openDesktopSettingsFromVoice()
             com.nui.launcher.voice.VoiceCommand.SummerMode -> {
                 CarProps.armSummerMode(applicationContext)
                 NuiToast.show(this, "夏天模式已开启：下次锁车四窗留缝（仅一次）", Toast.LENGTH_LONG)
@@ -3813,9 +3835,72 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** 打开 NUI 桌面设置弹窗（应用列表入口与语音指令共用） */
+    private fun openDesktopSettings() {
+        if (isFinishing || isDestroyed) return
+        if (settingsDialog?.isShowing == true) return
+        val dlg = com.nui.launcher.settings.SettingsDialog(this)
+        dlg.wallpaperHasCustom = { slot -> wallpaper.hasCustom(slot) }
+        dlg.wallpaperDisplayName = { slot -> wallpaper.wallpaperDisplayName(slot) }
+        dlg.onWallpaperPick = { slot -> wallpaper.showMenu(slot) }
+        // 地图：绑定应用名称 + 点击更换（原 dock 长按进入地图调整的入口已移除）
+        dlg.mapLabelProvider = {
+            if (!::mapHost.isInitialized) null
+            else mapSources.firstOrNull { it.id == mapHost.currentId }?.label
+        }
+        dlg.onPickMap = { showMapPickerForSettings(dlg) }
+        // 设置弹窗内的触摸也重置闲置计时
+        dlg.onUserTouch = { onUserActive() }
+        dlg.onMinusWallpaperPick = { day -> wallpaper.showMinusMenu(day) }
+        dlg.onMusicFloatChanged = { syncMusicFloat() }
+        dlg.minusWallpaperStatus = { day ->
+            wallpaper.minusWallpaperDisplayName(day) ?: "跟随桌面"
+        }
+        dlg.minusRandomStatus = { wallpaper.minusRandomFolderName() ?: "未启用" }
+        dlg.onMinusRandomPick = { wallpaper.showMinusRandomMenu() }
+        // 负一屏偏好（大号时钟 / 闲置自动进入 / 等待时间）变化即时生效
+        dlg.onMinusPrefsChanged = { applyMinusPrefs() }
+        // 设置面板关闭时刷新桌面主题/dock/音乐栏/应用列表（Dialog 关闭不触发 onResume）
+        dlg.setOnDismissListener {
+            settingsDialog = null
+            applyTheme()
+            applyDockStyle()
+            renderDock()
+            // 隐藏/恢复应用可能已变化：重载应用网格（而非仅 notifyDataSetChanged，
+            // 否则恢复的应用不会重新出现）
+            appGridLoaded = false
+            // 应用页 ViewHolder 复用，无需 clear（loadAppGrid 增量更新时会重新 bind）
+            loadAppGrid()
+            if (::musicHost.isInitialized) musicHost.refresh()
+        }
+        settingsDialog = dlg
+        dlg.show()
+        // 回调在构造后才赋值，构造内的首次 refreshWallpaper 拿不到负一屏状态，show 后补刷一次
+        dlg.refreshWallpaper()
+        dlg.refreshMap()
+    }
+
     /** 按名称打开应用（匹配与启动逻辑在 VoiceAppLauncher，服务兜底路径也用它） */
     private fun launchAppByName(name: String) {
         com.nui.launcher.voice.VoiceAppLauncher.launch(this, name)
+    }
+
+    /** 语音打开 NUI 桌面设置：当前在前台直接打开，否则带 extra 拉回桌面页再打开 */
+    private fun openDesktopSettingsFromVoice() {
+        if (activityResumed && !isFinishing && !isDestroyed) {
+            if (binding.viewPager.currentItem != 1) binding.viewPager.setCurrentItem(1, false)
+            openDesktopSettings()
+        } else {
+            val intent = Intent(this, MainActivity::class.java).apply {
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP
+                )
+                putExtra(EXTRA_OPEN_SETTINGS, true)
+            }
+            startActivity(intent)
+        }
     }
 
     /** 地图几何/布局变化后刷新悬浮分割条位置（mapHost 可能未初始化则跳过） */
@@ -4603,47 +4688,7 @@ class MainActivity : AppCompatActivity() {
                 packageName = packageName,
                 icon = androidx.core.content.ContextCompat.getDrawable(this, R.drawable.ic_settings_ios)!!,
                 launchIntent = Intent(),
-                onClick = {
-                    val dlg = com.nui.launcher.settings.SettingsDialog(this)
-                    dlg.wallpaperHasCustom = { slot -> wallpaper.hasCustom(slot) }
-                    dlg.wallpaperDisplayName = { slot -> wallpaper.wallpaperDisplayName(slot) }
-                    dlg.onWallpaperPick = { slot -> wallpaper.showMenu(slot) }
-                    // 地图：绑定应用名称 + 点击更换（原 dock 长按进入地图调整的入口已移除）
-                    dlg.mapLabelProvider = {
-                        if (!::mapHost.isInitialized) null
-                        else mapSources.firstOrNull { it.id == mapHost.currentId }?.label
-                    }
-                    dlg.onPickMap = { showMapPickerForSettings(dlg) }
-                    // 设置弹窗内的触摸也重置闲置计时
-                    dlg.onUserTouch = { onUserActive() }
-                    dlg.onMinusWallpaperPick = { day -> wallpaper.showMinusMenu(day) }
-                    dlg.onMusicFloatChanged = { syncMusicFloat() }
-                    dlg.minusWallpaperStatus = { day ->
-                        wallpaper.minusWallpaperDisplayName(day) ?: "跟随桌面"
-                    }
-                    dlg.minusRandomStatus = { wallpaper.minusRandomFolderName() ?: "未启用" }
-                    dlg.onMinusRandomPick = { wallpaper.showMinusRandomMenu() }
-                    // 负一屏偏好（大号时钟 / 闲置自动进入 / 等待时间）变化即时生效
-                    dlg.onMinusPrefsChanged = { applyMinusPrefs() }
-                    // 设置面板关闭时刷新桌面主题/dock/音乐栏/应用列表（Dialog 关闭不触发 onResume）
-                    dlg.setOnDismissListener {
-                        settingsDialog = null
-                        applyTheme()
-                        applyDockStyle()
-                        renderDock()
-                        // 隐藏/恢复应用可能已变化：重载应用网格（而非仅 notifyDataSetChanged，
-                        // 否则恢复的应用不会重新出现）
-                        appGridLoaded = false
-                        // 应用页 ViewHolder 复用，无需 clear（loadAppGrid 增量更新时会重新 bind）
-                        loadAppGrid()
-                        if (::musicHost.isInitialized) musicHost.refresh()
-                    }
-                    settingsDialog = dlg
-                    dlg.show()
-                    // 回调在构造后才赋值，构造内的首次 refreshWallpaper 拿不到负一屏状态，show 后补刷一次
-                    dlg.refreshWallpaper()
-                    dlg.refreshMap()
-                },
+                onClick = { openDesktopSettings() },
             )
             // 内置视频播放器虚拟条目：与 NUI 同包名会被自包过滤，需像「桌面设置」一样手动注入
             val videoEntry = com.nui.launcher.video.VideoShortcut.model(this)

@@ -23,6 +23,9 @@ sealed interface VoiceCommand {
     /** 打开应用：按应用名称匹配已安装应用 */
     data class OpenApp(val name: String) : VoiceCommand
 
+    /** 打开 NUI 自己的桌面设置弹窗 */
+    data object OpenLauncherSettings : VoiceCommand
+
     /** 夏天模式：下一次锁车四窗精确留一条最小缝隙（一次性） */
     data object SummerMode : VoiceCommand
 }
@@ -82,6 +85,7 @@ object VoiceCommandParser {
             val dest = trimTail(text.substring(index + key.length))
             if (dest.isNotEmpty() && !isBlacklisted(dest)) return navCommand(dest)
         }
+        if (isLauncherSettings(text)) return VoiceCommand.OpenLauncherSettings
         findKeyword(text, OPEN_KEYS)?.let { (index, key) ->
             val name = trimTail(text.substring(index + key.length))
             if (name.isNotEmpty() && !isCarControl(name)) return VoiceCommand.OpenApp(name)
@@ -93,6 +97,13 @@ object VoiceCommandParser {
     private fun isSummerMode(text: String): Boolean {
         val compact = text.replace(Regex("\\s+"), "")
         return SUMMER_MODE_KEYS.any { compact.contains(it) }
+    }
+
+    /** “打开桌面设置 / NUI 设置”：专指 NUI 桌面设置弹窗，不抢系统“设置” */
+    private fun isLauncherSettings(text: String): Boolean {
+        val compact = text.replace(Regex("\\s+"), "").lowercase()
+        if (compact.contains("关闭") || compact.contains("退出")) return false
+        return compact.contains("桌面设置") || compact.contains("nui设置")
     }
 
     /** 命中演示地名：整条丢弃，不让提示文案变成一次真实导航 */
