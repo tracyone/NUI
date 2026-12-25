@@ -39,7 +39,7 @@
             android:id="@+id/carPlayPlaceholder"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:background="@drawable/bg_panel"
+            android:background="@android:color/transparent"
             android:clickable="true"
             android:contentDescription="@string/carplay_placeholder_desc"
             android:focusable="true"
