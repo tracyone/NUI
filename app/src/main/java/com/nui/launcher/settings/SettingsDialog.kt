@@ -438,6 +438,12 @@ class SettingsDialog(context: Context) : Dialog(context) {
                 Toast.LENGTH_SHORT
             ).show()
         }
+        findViewById<Button>(R.id.btnArmSummerMode).setOnClickListener {
+            saveSummerConfig()
+            val app = context.applicationContext
+            CarProps.armSummerMode(app)
+            Toast.makeText(context, R.string.summer_mode_armed_toast, Toast.LENGTH_SHORT).show()
+        }
 
         findViewById<View>(R.id.optSystem).setOnClickListener {
             UiTheme.setMode(context, UiTheme.Mode.SYSTEM)

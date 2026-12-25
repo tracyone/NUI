@@ -493,7 +493,7 @@ object CarProps {
             .putBoolean(KEY_AUTO_CLOSE_WINDOWS, enabled).apply()
     }
 
-    /** 夏天模式是否已使能（一次性，锁车执行后自动清除） */
+    /** 夏天模式是否已使能（一次性，锁车执行一次后自动清除） */
     fun isSummerModeArmed(ctx: Context): Boolean {
         return ctx.getSharedPreferences(PREFS_AUTO_CLOSE, Context.MODE_PRIVATE)
             .getBoolean(KEY_SUMMER_MODE_ARMED, false)

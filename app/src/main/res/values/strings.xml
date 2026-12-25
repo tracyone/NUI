@@ -44,8 +44,10 @@
     <string name="summer_mode_hold_title">1→0 延时（毫秒）</string>
     <string name="summer_mode_gap_title">每次之间延时（毫秒）</string>
     <string name="summer_mode_delay_hint">语音“打开夏天模式”后，下次锁车会先全关四窗，再按设置循环执行：发 1 → 延时 → 发 0 → 等待间隔，重复指定次数（默认：2 次，200ms，200ms）</string>
-    <string name="summer_mode_delay_test">手动测试下降</string>
+    <string name="summer_mode_delay_test">测试下降</string>
     <string name="summer_mode_delay_test_started">已开始测试：%1$d 次，1→0 %2$d ms，间隔 %3$d ms</string>
+    <string name="summer_mode_arm">使能夏天模式</string>
+    <string name="summer_mode_armed_toast">已使能：下次锁车执行一次后失效</string>
     <string name="gear_voice_title">档位语音文字</string>
     <string name="gear_voice_expand">展开 ▼</string>
     <string name="gear_voice_collapse">收起 ▲</string>

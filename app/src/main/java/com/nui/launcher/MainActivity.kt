@@ -3839,6 +3839,13 @@ class MainActivity : AppCompatActivity() {
     private fun openDesktopSettings() {
         if (isFinishing || isDestroyed) return
         if (settingsDialog?.isShowing == true) return
+        // 冷启动语音拉回时 onResume 早于 setupWallpaper，等壁纸/主界面初始化完再弹
+        if (!::wallpaper.isInitialized) {
+            binding.root.postDelayed({
+                if (!isFinishing && !isDestroyed) openDesktopSettings()
+            }, 150L)
+            return
+        }
         val dlg = com.nui.launcher.settings.SettingsDialog(this)
         dlg.wallpaperHasCustom = { slot -> wallpaper.hasCustom(slot) }
         dlg.wallpaperDisplayName = { slot -> wallpaper.wallpaperDisplayName(slot) }
