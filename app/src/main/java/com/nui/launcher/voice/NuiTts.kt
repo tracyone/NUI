@@ -63,6 +63,11 @@ class NuiTts(context: Context) {
         /** 是否正在播报（静态入口，供音乐歌词在语音打断期间冻结进度）。 */
         fun isSpeaking(): Boolean = NuiTtsCore.isSpeaking()
 
+        /** 熄屏屏蔽：由 MainActivity 收到 SCREEN_OFF/ON 时设置，屏蔽期间不再发起新的语音/兜底音频播放 */
+        fun setScreenOffSuppressed(suppressed: Boolean) {
+            NuiTtsCore.setScreenOffFlag(suppressed)
+        }
+
         private const val PREFS = "nui_voice"
         private const val KEY_VOICE = "voice_gender"
         const val VOICE_FEMALE = "female"
@@ -167,7 +172,27 @@ private object NuiTtsCore {
 
     fun speakOrFallback(text: String, fallback: () -> Unit) = speakInternal(text, fallback)
 
+    /** 屏幕已关闭：不再发起新的语音/兜底音频播放（熄屏后任何播放都要停止） */
+    @Volatile private var screenOffFlag = false
+
+    fun setScreenOffFlag(suppressed: Boolean) {
+        screenOffFlag = suppressed
+    }
+
+    private fun isScreenOff(): Boolean {
+        if (screenOffFlag) return true
+        if (!::appContext.isInitialized) return false
+        return runCatching {
+            val pm = appContext.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+            pm != null && !pm.isInteractive
+        }.getOrDefault(false)
+    }
+
     private fun speakInternal(text: String, fallback: (() -> Unit)?) {
+        if (isScreenOff()) {
+            Log.i(TAG, "屏幕已关闭，跳过语音播报: $text")
+            return
+        }
         Log.i(TAG, "speak: $text${if (fallback != null) " (with fallback)" else ""}")
         // 新播报顶掉旧的兜底音频
         mainHandler.post { releaseFallbackPlayer() }
@@ -386,6 +411,10 @@ private object NuiTtsCore {
 
     /** 内置音频兜底播放：与系统 TTS 共用音乐暂停/恢复与 isSpeaking 状态 */
     fun playFallbackAudio(resId: Int, label: String) {
+        if (isScreenOff()) {
+            Log.i(TAG, "屏幕已关闭，跳过兜底音频: $label")
+            return
+        }
         Log.i(TAG, "playFallbackAudio: $label res=$resId")
         mainHandler.post {
             val mp = if (resId != 0) runCatching { MediaPlayer.create(appContext, resId) }.getOrNull() else null
@@ -400,6 +429,10 @@ private object NuiTtsCore {
 
     /** 播放用户选择的本地音频文件；失败时回退到内置兜底音频 */
     fun playCustomAudio(uri: String, label: String, fallbackRes: Int, fallbackLabel: String) {
+        if (isScreenOff()) {
+            Log.i(TAG, "屏幕已关闭，跳过自定义音频: $label")
+            return
+        }
         Log.i(TAG, "playCustomAudio: $label uri=$uri")
         mainHandler.post {
             val custom = runCatching { MediaPlayer.create(appContext, android.net.Uri.parse(uri)) }.getOrNull()

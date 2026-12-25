@@ -66,7 +66,9 @@ class SettingsDialog(context: Context) : Dialog(context) {
     private lateinit var edMapReturn: EditText
     private lateinit var edMusicLaunch: EditText
     private lateinit var edMusicReturn: EditText
-    private lateinit var edSummerPulseMs: EditText
+    private lateinit var edSummerSteps: EditText
+    private lateinit var edSummerHold: EditText
+    private lateinit var edSummerGap: EditText
     private lateinit var tvMapAppValue: TextView
     private lateinit var checkSystem: TextView
     private lateinit var checkDark: TextView
@@ -219,7 +221,9 @@ class SettingsDialog(context: Context) : Dialog(context) {
         edMapReturn = findViewById(R.id.edMapReturn)
         edMusicLaunch = findViewById(R.id.edMusicLaunch)
         edMusicReturn = findViewById(R.id.edMusicReturn)
-        edSummerPulseMs = findViewById(R.id.edSummerPulseMs)
+        edSummerSteps = findViewById(R.id.edSummerSteps)
+        edSummerHold = findViewById(R.id.edSummerHold)
+        edSummerGap = findViewById(R.id.edSummerGap)
         tvMapAppValue = findViewById(R.id.tvMapAppValue)
         tvCarplayAutoUsbStatus = findViewById(R.id.tvCarplayAutoUsbStatus)
         edGearVoiceP = bindGearVoiceField(R.id.edGearVoiceP, "P")
@@ -415,8 +419,25 @@ class SettingsDialog(context: Context) : Dialog(context) {
         edMusicLaunch.setOnFocusChangeListener { _, hasFocus -> if (!hasFocus) saveMusicConfig() }
         edMusicReturn.setOnEditorActionListener { _, _, _ -> saveMusicConfig(); true }
         edMusicReturn.setOnFocusChangeListener { _, hasFocus -> if (!hasFocus) saveMusicConfig() }
-        edSummerPulseMs.setOnEditorActionListener { _, _, _ -> saveSummerPulseConfig(); true }
-        edSummerPulseMs.setOnFocusChangeListener { _, hasFocus -> if (!hasFocus) saveSummerPulseConfig() }
+        for (et in listOf(edSummerSteps, edSummerHold, edSummerGap)) {
+            et.setOnEditorActionListener { _, _, _ -> saveSummerConfig(); true }
+            et.setOnFocusChangeListener { _, hasFocus -> if (!hasFocus) saveSummerConfig() }
+        }
+        findViewById<Button>(R.id.btnTestSummerDelay).setOnClickListener {
+            saveSummerConfig()
+            val app = context.applicationContext
+            CarProps.testSummerWindows(app)
+            Toast.makeText(
+                context,
+                context.getString(
+                    R.string.summer_mode_delay_test_started,
+                    CarProps.summerSteps(app),
+                    CarProps.summerHoldMs(app),
+                    CarProps.summerGapMs(app)
+                ),
+                Toast.LENGTH_SHORT
+            ).show()
+        }
 
         findViewById<View>(R.id.optSystem).setOnClickListener {
             UiTheme.setMode(context, UiTheme.Mode.SYSTEM)
@@ -511,7 +532,7 @@ class SettingsDialog(context: Context) : Dialog(context) {
         }
         renderVoiceAssist()
         renderMap()
-        renderSummerPulse()
+        renderSummerDelay()
         renderAbout()
         // 外观 → 壁纸：白天 / 晚上（点击弹菜单，由宿主接管选图）
         optWallpaperDay.setOnClickListener { onWallpaperPick?.invoke(com.nui.launcher.WallpaperController.Slot.DAY) }
@@ -870,6 +891,11 @@ class SettingsDialog(context: Context) : Dialog(context) {
     }
 
     override fun dismiss() {
+        // 输入框原来只在“键盘完成/失焦”时保存；点返回箭头或弹窗外关闭时不会触发失焦，
+        // 用户刚改的脉冲时长等配置会丢，所以关闭前统一补一次保存。
+        if (::edSummerSteps.isInitialized) saveSummerConfig()
+        if (::edMapLaunch.isInitialized && ::edMapReturn.isInitialized) saveMapConfig()
+        if (::edMusicLaunch.isInitialized && ::edMusicReturn.isInitialized) saveMusicConfig()
         stopVoiceDebugLoop()
         super.dismiss()
     }
@@ -927,6 +953,11 @@ class SettingsDialog(context: Context) : Dialog(context) {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
         }.getOrNull() ?: ""
         findViewById<TextView>(R.id.tvAboutVersion).text = ver
+        // 调试：显示最近一次收到的 SCREEN_OFF/SCREEN_ON，用于无 adb 时确认系统广播是否送达
+        val screenEvent = context.getSharedPreferences("nui_screen_debug", Context.MODE_PRIVATE)
+            .getString("last_event", null)
+        findViewById<TextView>(R.id.tvAboutScreenEvent).text =
+            screenEvent ?: context.getString(R.string.about_screen_event_none)
         refreshSystemIds()
     }
 
@@ -1251,19 +1282,31 @@ class SettingsDialog(context: Context) : Dialog(context) {
         android.os.Process.killProcess(android.os.Process.myPid())
     }
 
-    /** 读取地图配置：绑定应用名称 + 两个延迟输入框 + CarPlay 自动开关电 */
-    /** 加载夏天模式手动下降脉冲时长（毫秒） */
-    private fun renderSummerPulse() {
-        edSummerPulseMs.setText(CarProps.summerPulseMs(context.applicationContext).toString())
+    /** 加载夏天模式下降次数、1→0 延时、每次间隔 */
+    private fun renderSummerDelay() {
+        val app = context.applicationContext
+        edSummerSteps.setText(CarProps.summerSteps(app).toString())
+        edSummerHold.setText(CarProps.summerHoldMs(app).toString())
+        edSummerGap.setText(CarProps.summerGapMs(app).toString())
     }
 
-    /** 保存夏天模式脉冲时长；非法/空值回退默认，并钳制到允许范围 */
-    private fun saveSummerPulseConfig() {
-        val raw = edSummerPulseMs.text.toString().trim()
-        val requested = raw.toIntOrNull() ?: CarProps.DEFAULT_SUMMER_PULSE_MS
-        val saved = CarProps.setSummerPulseMs(context.applicationContext, requested)
-        if (edSummerPulseMs.text.toString() != saved.toString()) {
-            edSummerPulseMs.setText(saved.toString())
+    /** 保存夏天模式三个参数；非法/空值回退各自默认，并钳制到允许范围 */
+    private fun saveSummerConfig() {
+        val app = context.applicationContext
+        val steps = (edSummerSteps.text.toString().trim().toIntOrNull() ?: CarProps.DEFAULT_SUMMER_STEPS)
+        val savedSteps = CarProps.setSummerSteps(app, steps)
+        if (edSummerSteps.text.toString() != savedSteps.toString()) {
+            edSummerSteps.setText(savedSteps.toString())
+        }
+        val hold = (edSummerHold.text.toString().trim().toIntOrNull() ?: CarProps.DEFAULT_SUMMER_HOLD_MS)
+        val savedHold = CarProps.setSummerHoldMs(app, hold)
+        if (edSummerHold.text.toString() != savedHold.toString()) {
+            edSummerHold.setText(savedHold.toString())
+        }
+        val gap = (edSummerGap.text.toString().trim().toIntOrNull() ?: CarProps.DEFAULT_SUMMER_GAP_MS)
+        val savedGap = CarProps.setSummerGapMs(app, gap)
+        if (edSummerGap.text.toString() != savedGap.toString()) {
+            edSummerGap.setText(savedGap.toString())
         }
     }
 
@@ -1433,10 +1476,14 @@ class SettingsDialog(context: Context) : Dialog(context) {
         edMusicLaunch.background = editBg
         edMusicReturn.setTextColor(p.label)
         edMusicReturn.background = editBg
-        findViewById<TextView>(R.id.tvSummerPulseLabel).setTextColor(p.label)
-        findViewById<TextView>(R.id.tvSummerPulseHint).setTextColor(p.value)
-        edSummerPulseMs.setTextColor(p.label)
-        edSummerPulseMs.background = editBg
+        for (labelId in listOf(
+            R.id.tvSummerStepsLabel, R.id.tvSummerHoldLabel, R.id.tvSummerGapLabel
+        )) findViewById<TextView>(labelId).setTextColor(p.label)
+        findViewById<TextView>(R.id.tvSummerDelayHint).setTextColor(p.value)
+        for (et in listOf(edSummerSteps, edSummerHold, edSummerGap)) {
+            et.setTextColor(p.label)
+            et.background = editBg
+        }
         findViewById<TextView>(R.id.btnResetGearVoice).setTextColor(p.value)
         findViewById<TextView>(R.id.btnResetAutoHoldVoice).setTextColor(p.value)
         findViewById<TextView>(R.id.groupTitleGearVoice).setTextColor(p.label)
@@ -1481,10 +1528,12 @@ class SettingsDialog(context: Context) : Dialog(context) {
         findViewById<TextView>(R.id.tvAboutVersionLabel).setTextColor(p.label)
         findViewById<TextView>(R.id.tvAboutPinLabel).setTextColor(p.label)
         findViewById<TextView>(R.id.tvAboutSnLabel).setTextColor(p.label)
+        findViewById<TextView>(R.id.tvAboutScreenEventLabel).setTextColor(p.label)
         findViewById<TextView>(R.id.tvAboutAuthor).setTextColor(p.value)
         findViewById<TextView>(R.id.tvAboutVersion).setTextColor(p.value)
         findViewById<TextView>(R.id.tvAboutPin).setTextColor(p.value)
         findViewById<TextView>(R.id.tvAboutSn).setTextColor(p.value)
+        findViewById<TextView>(R.id.tvAboutScreenEvent).setTextColor(p.value)
         findViewById<TextView>(R.id.tvAutoCloseWindowsLabel).setTextColor(p.label)
         tvAutoCloseWindowsStatus.setTextColor(p.value)
         findViewById<TextView>(R.id.tvOptRestart).setTextColor(p.label)

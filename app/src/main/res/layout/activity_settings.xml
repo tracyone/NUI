@@ -785,9 +785,9 @@
                 android:layout_height="1dp"
                 android:background="@color/settings_divider" />
 
-            <!-- 夏天模式：手动下降脉冲时长（毫秒） -->
+            <!-- 夏天模式：下降次数、1→0 延时、每次间隔 -->
             <LinearLayout
-                android:id="@+id/optSummerPulse"
+                android:id="@+id/optSummerSteps"
                 android:layout_width="match_parent"
                 android:layout_height="56dp"
                 android:orientation="horizontal"
@@ -796,16 +796,92 @@
                 android:paddingEnd="8dp">
 
                 <TextView
-                    android:id="@+id/tvSummerPulseLabel"
+                    android:id="@+id/tvSummerStepsLabel"
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:text="@string/summer_mode_pulse_title"
+                    android:text="@string/summer_mode_steps_title"
                     android:textColor="@color/settings_label"
                     android:textSize="17sp" />
 
                 <EditText
-                    android:id="@+id/edSummerPulseMs"
+                    android:id="@+id/edSummerSteps"
+                    android:layout_width="96dp"
+                    android:layout_height="40dp"
+                    android:background="@drawable/bg_settings_edit"
+                    android:gravity="center"
+                    android:imeOptions="actionDone"
+                    android:importantForAutofill="no"
+                    android:inputType="number"
+                    android:maxLength="2"
+                    android:selectAllOnFocus="true"
+                    android:textColor="@color/settings_label"
+                    android:textSize="16sp" />
+            </LinearLayout>
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:background="@color/settings_divider" />
+
+            <LinearLayout
+                android:id="@+id/optSummerHold"
+                android:layout_width="match_parent"
+                android:layout_height="56dp"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp">
+
+                <TextView
+                    android:id="@+id/tvSummerHoldLabel"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@string/summer_mode_hold_title"
+                    android:textColor="@color/settings_label"
+                    android:textSize="17sp" />
+
+                <EditText
+                    android:id="@+id/edSummerHold"
+                    android:layout_width="96dp"
+                    android:layout_height="40dp"
+                    android:background="@drawable/bg_settings_edit"
+                    android:gravity="center"
+                    android:imeOptions="actionDone"
+                    android:importantForAutofill="no"
+                    android:inputType="number"
+                    android:maxLength="4"
+                    android:selectAllOnFocus="true"
+                    android:textColor="@color/settings_label"
+                    android:textSize="16sp" />
+            </LinearLayout>
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:background="@color/settings_divider" />
+
+            <LinearLayout
+                android:id="@+id/optSummerGap"
+                android:layout_width="match_parent"
+                android:layout_height="56dp"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp">
+
+                <TextView
+                    android:id="@+id/tvSummerGapLabel"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@string/summer_mode_gap_title"
+                    android:textColor="@color/settings_label"
+                    android:textSize="17sp" />
+
+                <EditText
+                    android:id="@+id/edSummerGap"
                     android:layout_width="96dp"
                     android:layout_height="40dp"
                     android:background="@drawable/bg_settings_edit"
@@ -820,14 +896,25 @@
             </LinearLayout>
 
             <TextView
-                android:id="@+id/tvSummerPulseHint"
+                android:id="@+id/tvSummerDelayHint"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:paddingStart="8dp"
                 android:paddingEnd="8dp"
-                android:text="@string/summer_mode_pulse_hint"
+                android:text="@string/summer_mode_delay_hint"
                 android:textColor="@color/settings_value"
                 android:textSize="13sp" />
+
+            <Button
+                android:id="@+id/btnTestSummerDelay"
+                android:layout_width="match_parent"
+                android:layout_height="44dp"
+                android:layout_marginTop="8dp"
+                android:layout_marginBottom="4dp"
+                android:background="@drawable/bg_settings_btn"
+                android:text="@string/summer_mode_delay_test"
+                android:textColor="@color/settings_btn_text"
+                android:textSize="15sp" />
 
             <View
                 android:layout_width="match_parent"
@@ -3309,6 +3396,41 @@
                     android:text="读取中…"
                     android:textColor="@color/settings_value"
                     android:textSize="17sp"
+                    android:maxLines="1"
+                    android:ellipsize="end" />
+            </LinearLayout>
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:background="@color/settings_divider" />
+
+            <!-- 调试：最近一次收到的屏幕熄灭/点亮广播（无 adb 时确认 SCREEN_OFF 是否送达） -->
+            <LinearLayout
+                android:id="@+id/optAboutScreenEvent"
+                android:layout_width="match_parent"
+                android:layout_height="56dp"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp">
+
+                <TextView
+                    android:id="@+id/tvAboutScreenEventLabel"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@string/about_screen_event"
+                    android:textColor="@color/settings_label"
+                    android:textSize="17sp" />
+
+                <TextView
+                    android:id="@+id/tvAboutScreenEvent"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/about_screen_event_none"
+                    android:textColor="@color/settings_value"
+                    android:textSize="15sp"
                     android:maxLines="1"
                     android:ellipsize="end" />
             </LinearLayout>

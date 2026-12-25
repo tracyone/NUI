@@ -213,6 +213,14 @@ class MainActivity : AppCompatActivity() {
     /** 画中画小窗是否处于放大（半屏）状态，双击切换 */
     private var pipWindowLarge = false
     private var desktopBtnSwitchMap: ImageButton? = null
+    /** CarPlay 连接时替代悬浮地图的桌面占位 */
+    private var desktopCarPlayPlaceholder: View? = null
+    private var carPlayLinkedState = false
+    private var carPlayStateInitialized = false
+    private var carPlayPlaceholderShown = false
+    @Volatile private var carPlayLinkCheckInFlight = false
+    private val carPlayLinkHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val carPlayLinkExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
     private var desktopMusicContainer: android.widget.FrameLayout? = null
     private var desktopBtnNavHome: View? = null
     private var desktopBtnNavCompany: View? = null
@@ -260,6 +268,10 @@ class MainActivity : AppCompatActivity() {
     private val climateWriteLock = Any()
     private var fanWriteBusy = false
     private var pendingFanTarget: Int? = null
+    /** 原本未开 A/C 时，写风速后延时关闭 A/C（避免过早写 0 被车机联动覆盖） */
+    private val acOffHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var pendingAcOffRunnable: Runnable? = null
+    private var acOffPending = false
     private var tempWriteBusy = false
     private var pendingTempTarget: Float? = null
     private var minusRoot: View? = null
@@ -306,6 +318,48 @@ class MainActivity : AppCompatActivity() {
     // 闲置自动进入负一屏（类似屏保）：用户无操作达设定分钟后切到负一屏
     private val autoMinusHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var autoMinusRunnable: Runnable? = null
+    /** 屏幕是否已熄灭（收到 ACTION_SCREEN_OFF 后置 true，ACTION_SCREEN_ON 后清 false） */
+    private var screenOff = false
+    /** Activity 是否处于 onResume 状态：用于判断熄屏/亮屏后是否应由 NUI 恢复桌面浮窗 */
+    private var activityResumed = false
+    /** 短时间关屏再开屏时，onResume 可能还没重新执行，这里主动补恢复桌面可见状态 */
+    private val screenOnRestoreRunnable = Runnable {
+        if (isFinishing || isDestroyed || !activityResumed || screenOff) return@Runnable
+        val pm = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+        if (!pm.isInteractive) return@Runnable
+        val page = binding.viewPager.currentItem
+        Log.i(TAG_SCREEN, "屏幕点亮后恢复桌面状态 page=$page")
+        if (page == 1 && pagerIdle && !pendingDesktopFloatRestore &&
+            ::mapHost.isInitialized && !mapHost.isSuspendedForVoice() && !mapHost.isSuppressed()
+        ) {
+            mapHost.resumeFloat()
+            mapHost.setDividerVisible(true)
+            mapHost.refreshFloat()
+            mapHost.refreshDivider()
+            syncCornerMask()
+        }
+        if (page == 0 && ::wallpaper.isInitialized && wallpaper.hasMinusVideo()) {
+            minusVideo?.forceRestart()
+        }
+    }
+    /** 熄屏/亮屏调试记录：保存最近一次收到的屏幕事件，方便无 adb 时在设置-关于页确认是否收到 */
+    private val screenStateReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val action = intent?.action ?: return
+            if (action != Intent.ACTION_SCREEN_OFF && action != Intent.ACTION_SCREEN_ON) return
+            val pm = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+            val page = if (::binding.isInitialized) binding.viewPager.currentItem else -1
+            val name = if (action == Intent.ACTION_SCREEN_OFF) "SCREEN_OFF" else "SCREEN_ON"
+            val time = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault())
+                .format(java.util.Date())
+            runCatching {
+                getSharedPreferences(SCREEN_DEBUG_PREFS, MODE_PRIVATE).edit()
+                    .putString(KEY_SCREEN_LAST_EVENT, "$name $time").apply()
+            }
+            Log.i(TAG_SCREEN, "收到屏幕广播 $name isInteractive=${pm.isInteractive} page=$page")
+            if (action == Intent.ACTION_SCREEN_OFF) onScreenOff() else onScreenOn()
+        }
+    }
     private var page0Ready = false
     private var appGridLoaded = false
     /** 上次计算应用网格时的 ViewPager2 高度（px），高度不变时跳过重算避免切页卡顿 */
@@ -327,6 +381,13 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
 
+        /** CarPlay 连接占位刷新间隔；轮询仅在 NUI 前台进行 */
+        private const val CARPLAY_LINK_POLL_MS = 2000L
+        /** 熄屏/亮屏调试日志与最近事件记录 */
+        private const val TAG_SCREEN = "NUI.Screen"
+        private const val SCREEN_DEBUG_PREFS = "nui_screen_debug"
+        private const val KEY_SCREEN_LAST_EVENT = "last_event"
+
         /** 车机空调：写内/外循环用 vendor 属性（1=内循环，0=外循环，area 0） */
         private const val RECIRC_SERVICE = "hvac"
         private const val PROP_RECIRC_SET = 557852689   // VENDOR_CANTX_HVAC_RECIRC
@@ -347,6 +408,8 @@ class MainActivity : AppCompatActivity() {
         private const val PROP_FAN_SPEED_RX = 356517120
         /** 鼓风机风速写入 VENDOR_CANTX_HVAC_MAIN_BLOWER，int，area 0；0=关闭空调，2~9=1~8 档（原车语音关闭空调也写 0） */
         private const val PROP_FAN_SPEED_SET = 557852680
+        /** 原本未开 A/C 时，写风速后延时关闭 A/C 的时间 */
+        private const val AC_OFF_DELAY_MS = 3_000L
         /** 内外循环底圆颜色：内循环蓝底、外循环全透明、读不到车机灰底（图标统一白色） */
         /** 内循环：车身填蓝（成品图 ic_recirc_car_inner 已内置 #0A84FF） */
         private const val RECIRC_FILL_INNER = 0xFF0A84FF.toInt()
@@ -1587,13 +1650,14 @@ class MainActivity : AppCompatActivity() {
     private fun setupAutoMinusTimer() {
         autoMinusHandler.removeCallbacksAndMessages(null)
         autoMinusRunnable = null
+        if (screenOff) return
         if (!UiTheme.autoMinus(this)) return
         if (binding.viewPager.currentItem == 0) return
         if (navInfoHost?.isNavigating() == true) return   // 仅导航中不调度，巡航正常
         if (::videoHost.isInitialized && videoHost.isActive()) return  // 视频窗口激活中不调度
         val delayMs = UiTheme.autoMinusSeconds(this) * 1_000L
         val r = Runnable {
-            if (!isFinishing && !isDestroyed && UiTheme.autoMinus(this) &&
+            if (!isFinishing && !isDestroyed && !screenOff && UiTheme.autoMinus(this) &&
                 binding.viewPager.currentItem != 0 &&
                 navInfoHost?.isNavigating() != true &&     // 触发时再次确认未在导航
                 !(::videoHost.isInitialized && videoHost.isActive())  // 且视频已关闭
@@ -1891,9 +1955,10 @@ class MainActivity : AppCompatActivity() {
         val app = applicationContext
         thread {
             var lastSuccess: Int? = null
-            // 原车写鼓风机时可能联动打开 A/C；A/C 原本没开（含空调关闭）时，写完成后再关掉 A/C
+            // 原车写鼓风机时可能联动打开 A/C；A/C 原本没开（含空调关闭）时，写完成后再延时关掉 A/C
             val acBefore = CarProps.getBool(app, RECIRC_SERVICE, PROP_AC_ON, RECIRC_AREA)
-            val forceAcOff = fromOff || acBefore == false
+            val acOffPendingBefore = synchronized(climateWriteLock) { acOffPending }
+            val forceAcOff = fromOff || acBefore == false || acOffPendingBefore
             while (true) {
                 var exit = false
                 val writeValue: Int
@@ -1929,15 +1994,13 @@ class MainActivity : AppCompatActivity() {
                 val raw = if (writeValue == 0) 0 else (writeValue + 1).coerceIn(2, 9)
                 ok = CarProps.setInt(app, RECIRC_SERVICE, PROP_FAN_SPEED_SET, 0, raw)
                 if (!ok) err = "风速设置失败：" + (CarProps.lastError ?: "未知原因")
-                // 写鼓风机生效后车机会自动打开 A/C；若原本 A/C 没开，等生效后再写 0 关掉，只保留送风
-                if (ok && forceAcOff && writeValue > 0) {
-                    try {
-                        Thread.sleep(200L)
-                    } catch (_: InterruptedException) {
+                // 写鼓风机生效后车机会自动打开 A/C；若原本 A/C 没开，延时 3 秒再写 0 关掉，只保留送风
+                if (ok) {
+                    if (writeValue == 0) {
+                        cancelPendingAcOff()
+                    } else if (forceAcOff) {
+                        scheduleAcOff(app)
                     }
-                    ok = CarProps.setInt(app, RECIRC_SERVICE, PROP_AC_SET, 0, 0)
-                    if (!ok) err = "风速已调整，但关闭 A/C 失败：" + (CarProps.lastError ?: "未知原因")
-                    else runOnUiThread { refreshAcAsync() }
                 }
                 if (!ok) {
                     lastSuccess = null
@@ -1951,6 +2014,45 @@ class MainActivity : AppCompatActivity() {
                     lastSuccess = writeValue
                 }
             }
+        }
+    }
+
+    /** 原车写风速会自动打开 A/C：原本没开 A/C 时，延时 3 秒后再写 0 关闭 A/C。 */
+    private fun scheduleAcOff(app: Context) {
+        val r = object : Runnable {
+            override fun run() {
+                synchronized(climateWriteLock) {
+                    if (pendingAcOffRunnable !== this) return
+                    pendingAcOffRunnable = null
+                    acOffPending = false
+                }
+                thread {
+                    val ok = CarProps.setInt(app, RECIRC_SERVICE, PROP_AC_SET, 0, 0)
+                    if (ok) {
+                        runOnUiThread { refreshAcAsync() }
+                    } else {
+                        val msg = "风速已调整，但关闭 A/C 失败：" + (CarProps.lastError ?: "未知原因")
+                        runOnUiThread {
+                            Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
+                            refreshRecircAsync()
+                        }
+                    }
+                }
+            }
+        }
+        synchronized(climateWriteLock) {
+            pendingAcOffRunnable?.let { acOffHandler.removeCallbacks(it) }
+            pendingAcOffRunnable = r
+            acOffPending = true
+            acOffHandler.postDelayed(r, AC_OFF_DELAY_MS)
+        }
+    }
+
+    private fun cancelPendingAcOff() {
+        synchronized(climateWriteLock) {
+            pendingAcOffRunnable?.let { acOffHandler.removeCallbacks(it) }
+            pendingAcOffRunnable = null
+            acOffPending = false
         }
     }
 
@@ -2183,6 +2285,13 @@ class MainActivity : AppCompatActivity() {
             }
         }
         desktopBtnSwitchMap = v.findViewById(R.id.btnSwitchMap)
+        desktopCarPlayPlaceholder = v.findViewById(R.id.carPlayPlaceholder)
+        desktopCarPlayPlaceholder?.setOnClickListener { launchCarPlayFromPlaceholder() }
+        desktopCarPlayPlaceholder?.post {
+            if (!isDestroyed && !isFinishing && carPlayStateInitialized) {
+                applyCarPlayLinkedState(carPlayLinkedState)
+            }
+        }
         desktopMusicContainer = v.findViewById(R.id.musicContainer)
         desktopNavRow = v.findViewById(R.id.navRow)
         desktopBtnNavHome = v.findViewById(R.id.btnNavHome)
@@ -2259,6 +2368,18 @@ class MainActivity : AppCompatActivity() {
         }
         // 手机插入检测：CarPlay 自动 USB 断电重连（每个 NUI 进程最多执行一次）
         com.nui.launcher.car.UsbPhoneAutoPower.start(applicationContext)
+
+        // 屏幕熄灭/点亮：熄屏后停止播放、禁止自动进负一屏、关闭悬浮地图
+        val screenFilter = android.content.IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(screenStateReceiver, screenFilter, Context.RECEIVER_EXPORTED)
+        } else {
+            registerReceiver(screenStateReceiver, screenFilter)
+        }
+        Log.i(TAG_SCREEN, "屏幕状态接收器已注册")
 
         // CarPlay 界面进出检测：每次进入 CarPlay 都停导航/暂停媒体/挂起巡航广播，退出只恢复广播
         CarPlaySession.addListener(carPlaySessionListener)
@@ -2341,6 +2462,8 @@ class MainActivity : AppCompatActivity() {
                 // 离开桌面时关闭高德浮窗（发 closemap，高德必定响应）；
                 // 回到桌面时浮窗几何由 SCROLL_STATE_IDLE 的 resumeFloat 刷新。
                 if (::mapHost.isInitialized && position != 1) mapHost.closeFloat()
+                // CarPlay 占位只在桌面页显示；切页时同步显隐
+                if (carPlayStateInitialized) applyCarPlayLinkedState(carPlayLinkedState)
                 // 悬浮分割条：仅桌面页(1)显示。
                 // 【性能】显示(setDividerVisible true)延迟到 IDLE：setCornerMaskVisible 刷新角窗
                 // 位图 + updateDividerPosition 的 updateViewLayout 是 IPC，动画期执行会掉帧；
@@ -2489,6 +2612,63 @@ class MainActivity : AppCompatActivity() {
         tryLoadLocation()
         // 首次启动天气播报统一调度：30 秒后检查是否有天气，有则播完整版（含天气），无则播问候版
         scheduleFirstWeatherVoice()
+        // 若本 Activity 创建时屏幕已经熄灭（错过 SCREEN_OFF 广播），补执行一次熄屏屏蔽
+        val interactive = (getSystemService(Context.POWER_SERVICE) as android.os.PowerManager).isInteractive
+        if (!interactive) {
+            Log.i(TAG_SCREEN, "onCreate: 当前屏幕已熄灭，补执行熄屏屏蔽")
+            onScreenOff()
+        }
+    }
+
+    /** 收到 ACTION_SCREEN_OFF：停止任何播放、关闭悬浮地图、禁止闲置自动进入负一屏 */
+    private fun onScreenOff() {
+        screenOff = true
+        Log.i(TAG_SCREEN, "SCREEN_OFF 联动开始")
+        // 先置全部静态屏蔽标志：随后 stop TTS 的结束回调若尝试恢复音乐，会被 MusicHost 熄屏标志拦住
+        MusicHost.setScreenOffFlag(true)
+        MapHost.setScreenOffFlag(true)
+        NuiTts.setScreenOffSuppressed(true)
+        // 1) 停 TTS/兜底音频
+        runCatching { NuiTts(applicationContext).stop() }
+            .onFailure { Log.w(TAG_SCREEN, "停止 TTS 失败: ${it.message}") }
+        Log.i(TAG_SCREEN, "已停止 TTS/兜底音频播报")
+        // 2) 音乐：暂停当前播放，并取消自动启动/自动播放/自动返回
+        if (::musicHost.isInitialized) {
+            musicHost.pauseForScreenOff()
+        } else {
+            Log.i(TAG_SCREEN, "MusicHost 尚未初始化，已设置熄屏屏蔽标记")
+        }
+        // 3) 视频与全屏视频、负一屏动态壁纸
+        com.nui.launcher.video.VideoFullscreenActivity.pauseActiveForScreenOff()
+        if (::videoHost.isInitialized) videoHost.pauseForScreenOff()
+        minusVideo?.pause()
+        Log.i(TAG_SCREEN, "视频/动态壁纸已请求暂停")
+        // 4) 悬浮地图：关闭浮窗 + 分割条 + 圆角遮罩，取消自动启动与自动返回
+        if (::mapHost.isInitialized) {
+            mapHost.onScreenOff()
+        } else {
+            Log.i(TAG_SCREEN, "MapHost 尚未初始化，已设置熄屏屏蔽标记")
+        }
+        if (::cornerMaskLayer.isInitialized) cornerMaskLayer.detach()
+        // 5) 取消闲置自动进入负一屏计时（onUserActive/onResume 的 setupAutoMinusTimer 也会被 screenOff 拦住）
+        autoMinusHandler.removeCallbacksAndMessages(null)
+        autoMinusRunnable = null
+        Log.i(TAG_SCREEN, "SCREEN_OFF 联动完成：已停止播放、禁止自动进负一屏、关闭悬浮地图")
+    }
+
+    /** 收到 ACTION_SCREEN_ON：解除熄屏屏蔽，恢复自动启动判断与闲置计时 */
+    private fun onScreenOn() {
+        screenOff = false
+        Log.i(TAG_SCREEN, "SCREEN_ON 联动开始")
+        NuiTts.setScreenOffSuppressed(false)
+        if (::musicHost.isInitialized) musicHost.resumeAfterScreenOff() else MusicHost.setScreenOffFlag(false)
+        if (::mapHost.isInitialized) mapHost.resumeAfterScreenOff() else MapHost.setScreenOffFlag(false)
+        if (UiTheme.autoMinus(this)) setupAutoMinusTimer()
+        // 短时间关屏又开屏时 Activity 可能未经历 onResume，延后补一次桌面浮窗/动态壁纸恢复；
+        // 若已正常 onResume 则这里的恢复是幂等的。
+        binding.root.removeCallbacks(screenOnRestoreRunnable)
+        binding.root.postDelayed(screenOnRestoreRunnable, 400L)
+        Log.i(TAG_SCREEN, "SCREEN_ON 联动完成：已解除熄屏屏蔽")
     }
 
     /** 首次启动天气播报延迟（ms）：等高德自动启动返回桌面（约10s）并留出操作时间，30 秒后再播 */
@@ -2838,8 +3018,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        activityResumed = true
         AutoReturn.onHostResumed()
         android.util.Log.d("NUI.Main", "onResume page=${binding.viewPager.currentItem} launchedExternal=$launchedExternalApp")
+        startCarPlayPlaceholderWatch()
         maskHandler.removeCallbacks(cornerMaskWatchdog)
         maskHandler.postDelayed(cornerMaskWatchdog, 700L)
         // 负一屏按 Home 回桌面：onResume 紧随 onNewIntent 执行，此刻 ViewPager 刚开始平滑滚动。
@@ -2947,7 +3129,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
+        activityResumed = false
         android.util.Log.d("NUI.Main", "onPause")
+        stopCarPlayPlaceholderWatch()
         if (::weatherFetcher.isInitialized) weatherFetcher.stop()
         // 注意：这里不能停语音。退后台常由"一键导航"等操作引起，此时导航播报正在说，
         // 停掉会掐断播报，进而让"播报期间暂停音乐"提前恢复（音乐刚暂停就跳回来）。
@@ -2971,12 +3155,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        stopCarPlayPlaceholderWatch()
+        carPlayLinkExecutor.shutdownNow()
+        cancelPendingAcOff()
         CarPlaySession.removeListener(carPlaySessionListener)
         VoiceAssistBus.removeListener(voiceAssistListener)
         VoiceAssistBus.removeCommandListener(voiceCommandListener)
         unregisterReceiver(amapDayNightReceiver)
         runCatching { unregisterReceiver(amapTunnelReceiver) }
         runCatching { unregisterReceiver(amapRangeReceiver) }
+        runCatching { unregisterReceiver(screenStateReceiver) }
         com.nui.launcher.nav.AmapRangeAlert.dismiss()
         runCatching { unregisterReceiver(packageChangeReceiver) }
         // if (::trafficLightMonitor.isInitialized) trafficLightMonitor.stop()
@@ -3406,6 +3594,8 @@ class MainActivity : AppCompatActivity() {
                 onDismiss = { mapHost.showFloat(); syncMusicFloat() },
             )
         }
+        // CarPlay 已连接时先抑制地图浮窗/自动启动，桌面由 CarPlay 占位接管
+        refreshCarPlayDesktopPlaceholder()
         mapHost.start(mapSources, autoLaunch = true)
         // 触摸分割条（独立悬浮窗，不走 Activity.dispatchTouchEvent）也要重置闲置计时
         mapHost.onDividerInteract = { onUserActive() }
@@ -3413,6 +3603,7 @@ class MainActivity : AppCompatActivity() {
         mapHost.onDividerVisibilityChanged = { visible -> if (visible) showSwapHandles() else hideSwapHandles() }
         // 创建分割条 overlay（只创建一次，之后非 page0 时移出屏幕、page0 时定位）
         mapHost.showDivider()
+        applyCarPlayLinkedState(carPlayLinkedState)
 
         btnSwitchMap.setOnClickListener { showMapPicker() }
 
@@ -3429,6 +3620,8 @@ class MainActivity : AppCompatActivity() {
      */
     private fun onCarPlayForegroundChanged(foreground: Boolean) {
         if (isDestroyed || isFinishing) return
+        // CarPlay 进出时同步一次 USB 连接状态，保证回到桌面时占位/原地图状态正确
+        refreshCarPlayDesktopPlaceholder()
         if (foreground) {
             // 先挂起广播，避免停导航和切界面期间还触发巡航 TTS/卡片刷新
             navInfoHost?.setCarPlayActive(true)
@@ -3446,6 +3639,109 @@ class MainActivity : AppCompatActivity() {
             CarAudioSourceController.onCarPlayForegroundChanged(this, false)
             Log.i("NUI.Main", "CarPlay 退出前台：恢复巡航广播接收、切换音频源到我的音乐")
         }
+    }
+
+    // ==================== CarPlay 桌面占位（替代悬浮地图） ====================
+
+    private val carPlayLinkPoll = object : Runnable {
+        override fun run() {
+            if (isDestroyed || isFinishing) return
+            pollCarPlayLinkedAsync()
+            carPlayLinkHandler.postDelayed(this, CARPLAY_LINK_POLL_MS)
+        }
+    }
+
+    /** NUI 回到前台才开始低频检查 CarPlay 连接；退后台不轮询 */
+    private fun startCarPlayPlaceholderWatch() {
+        stopCarPlayPlaceholderWatch()
+        refreshCarPlayDesktopPlaceholder()
+        carPlayLinkHandler.postDelayed(carPlayLinkPoll, CARPLAY_LINK_POLL_MS)
+    }
+
+    private fun stopCarPlayPlaceholderWatch() {
+        carPlayLinkHandler.removeCallbacks(carPlayLinkPoll)
+    }
+
+    /** 同步读取一次连接状态并刷新桌面占位（用于 onResume / CarPlay 进出） */
+    private fun refreshCarPlayDesktopPlaceholder() {
+        val linked = runCatching { CarPlaySession.isLinked(applicationContext) }
+            .getOrDefault(carPlayLinkedState)
+        applyCarPlayLinkedState(linked)
+    }
+
+    /** 后台线程读取连接状态，避免 getprop 兜底阻塞主线程 */
+    private fun pollCarPlayLinkedAsync() {
+        if (carPlayLinkCheckInFlight) return
+        carPlayLinkCheckInFlight = true
+        runCatching {
+            carPlayLinkExecutor.execute {
+                val linked = runCatching { CarPlaySession.isLinked(applicationContext) }
+                    .getOrDefault(carPlayLinkedState)
+                runOnUiThread {
+                    carPlayLinkCheckInFlight = false
+                    if (!isDestroyed && !isFinishing) applyCarPlayLinkedState(linked)
+                }
+            }
+        }.onFailure { carPlayLinkCheckInFlight = false }
+    }
+
+    /**
+     * 根据 CarPlay 是否已连接切换桌面右侧地图区域：
+     *  - 已连接：隐藏高德悬浮地图/分割条/切换按钮，显示原厂 CarPlay 图标占位，点击整个区域启动 CarPlay；
+     *  - 未连接：隐藏占位，恢复原悬浮地图与自动启动逻辑。
+     */
+    private fun applyCarPlayLinkedState(linked: Boolean) {
+        if (isDestroyed || isFinishing) return
+        val changed = !carPlayStateInitialized || linked != carPlayLinkedState
+        carPlayLinkedState = linked
+        carPlayStateInitialized = true
+        val onDesktop = binding.viewPager.currentItem == 1
+        val showPlaceholder = linked && onDesktop
+        // ViewPager 重建页面后会换新的 View 实例（默认 GONE/VISIBLE），所以每次都要同步可见性，
+        // 不能只在 linked 状态变化时设置。
+        val placeholderVis = if (showPlaceholder) View.VISIBLE else View.GONE
+        desktopCarPlayPlaceholder?.let { if (it.visibility != placeholderVis) it.visibility = placeholderVis }
+        carPlayPlaceholderShown = showPlaceholder
+        val switchVis = if (linked) View.GONE else View.VISIBLE
+        desktopBtnSwitchMap?.let { if (it.visibility != switchVis) it.visibility = switchVis }
+        // CarPlay 已连接时同步屏蔽/恢复音乐自动启动及自动返回桌面
+        if (::musicHost.isInitialized) musicHost.setCarPlaySuppressed(linked)
+        if (::mapHost.isInitialized) {
+            val wasSuppressed = mapHost.isSuppressed()
+            if (linked != wasSuppressed) mapHost.setSuppressed(linked)
+            if (linked) {
+                if (changed || !wasSuppressed) {
+                    mapHost.closeFloat()
+                    mapHost.setDividerVisible(false)
+                    if (::cornerMaskLayer.isInitialized) cornerMaskLayer.detach()
+                    pendingDesktopFloatRestore = false
+                    if (::musicHost.isInitialized) musicHost.requestFloatRefresh()
+                }
+            } else if (changed || wasSuppressed) {
+                if (onDesktop && !pendingDesktopFloatRestore &&
+                    !mapHost.isSuspendedForVoice() && !VoiceAssistBus.active) {
+                    mapHost.resumeFloat()
+                    mapHost.setDividerVisible(true)
+                    mapHost.refreshFloat()
+                    mapHost.refreshDivider()
+                }
+            }
+        }
+        if (changed) {
+            Log.i("NUI.Main", "CarPlay desktop placeholder linked=$linked onDesktop=$onDesktop")
+        }
+    }
+
+    private fun launchCarPlayFromPlaceholder() {
+        val pkg = CarPlaySession.UI_PACKAGE
+        val intent = packageManager.getLaunchIntentForPackage(pkg)
+            ?: Intent().setClassName(pkg, "com.humaxdigital.carplay.activity.CarPlayActivity")
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        runCatching { startActivity(intent) }
+            .onFailure {
+                Log.w("NUI.Main", "launch CarPlay failed: ${it.message}")
+                android.widget.Toast.makeText(this, "未找到 CarPlay", android.widget.Toast.LENGTH_SHORT).show()
+            }
     }
 
     /** 语音助手状态变化：唤醒即收起悬浮地图，结束后恢复 */
@@ -3968,6 +4264,7 @@ class MainActivity : AppCompatActivity() {
             binding.viewPager.currentItem == 0 || binding.viewPager.currentItem == 1
         )
         // 桌面启动后按配置自动启动绑定音乐并返回桌面（静态标记去重，Activity 重建不重复）
+        musicHost.setCarPlaySuppressed(carPlayLinkedState)
         musicHost.autoLaunchIfEnabled()
     }
 

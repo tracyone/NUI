@@ -436,6 +436,8 @@ class NavInfoHost(
             curSpeed = 0
             limitedSpeed = 0
             cruiseLimit = 0
+        } else if (old == Mode.CRUISE) {
+            cruiseLimit = 0
         }
         // 高德巡航播报静音：进入巡航时让高德闭嘴，由 NUI 负责红绿灯语音提醒；
         // 退出巡航（含转导航）恢复高德播报。
@@ -648,6 +650,8 @@ class NavInfoHost(
                 visibility = View.VISIBLE
             }
         } else {
+            // 测速点已过/本帧没有 CAMERA_SPEED：清零，避免残留上一处限速
+            cruiseLimit = 0
             r.cruiseLimit?.visibility = View.GONE
         }
         // 超速时速度变红 + 限速圈数字变红

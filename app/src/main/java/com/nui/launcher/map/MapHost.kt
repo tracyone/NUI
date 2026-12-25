@@ -60,6 +60,10 @@ class MapHost(
     private var autoReturnPending = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private var autoLaunchTask: Runnable? = null
+    /** CarPlay 连接时桌面需要显示 CarPlay 占位而非悬浮地图：抑制浮窗/分割条/自动启动 */
+    private var suppressed = false
+    /** start/select 曾请求过自动启动地图（等抑制解除后再补启动） */
+    private var autoLaunchWanted = false
     private var autoReturnToken: Int? = null
     private var mapView: MapView? = null
     private var current: MapSource? = null
@@ -357,6 +361,7 @@ class MapHost(
     private fun pageSettled(): Boolean = pageSettledProvider?.invoke() ?: true
 
     fun start(sources: List<MapSource>, autoLaunch: Boolean = false) {
+        if (autoLaunch) autoLaunchWanted = true
         // 优先高德浮窗；没有偏好时默认 EXTERNAL_FLOAT
         val defaultSrc = sources.firstOrNull { it.type == MapSource.Type.EXTERNAL_FLOAT }
             ?: sources.firstOrNull()
@@ -369,10 +374,18 @@ class MapHost(
         src?.let {
             prefs.edit { putString(KEY_SOURCE, it.id) }
             render(it)
+            // 抑制前 current 可能还没准备好；渲染后补发一次 close，关掉可能残留的外部地图浮窗
+            if (suppressed) closeFloat()
             // 首次启动 NUI 时自动启动外部地图（高德），Activity 重建不重复执行
             if (autoLaunch && !autoLaunched) {
-                scheduleLaunchAndReturnHome()
-                autoLaunched = true
+                if (screenOffSuppressed) {
+                    Log.d(TAG, "start: map auto-launch deferred (screen off)")
+                } else if (suppressed) {
+                    Log.d(TAG, "start: map auto-launch deferred (carplay placeholder)")
+                } else {
+                    scheduleLaunchAndReturnHome()
+                    autoLaunched = true
+                }
             }
         }
     }
@@ -380,12 +393,60 @@ class MapHost(
     fun select(source: MapSource, autoLaunch: Boolean = false) {
         prefs.edit { putString(KEY_SOURCE, source.id) }
         render(source)
+        if (autoLaunch) autoLaunchWanted = true
         // 用户主动切换/选择地图：每次都尝试启动外部地图（如高德），不受首次自动启动标记限制
-        if (autoLaunch) {
+        if (autoLaunch && !autoLaunchWantedBlocked()) {
             autoReturnPending = true
             scheduleLaunchAndReturnHome()
             // 同步置位，避免随后 Activity 重建时的 start() 再次自动启动造成重复
             autoLaunched = true
+        }
+    }
+
+    private fun autoLaunchWantedBlocked(): Boolean = suppressed || screenOffSuppressed
+
+    /** 外部切换 CarPlay 连接状态：连接时整个桌面地图浮窗/分割条/自动启动都收掉；
+     *  断开后恢复（若之前还没自动启动过地图，则补一次自动启动）。 */
+    fun setSuppressed(value: Boolean) {
+        if (suppressed == value) return
+        suppressed = value
+        if (value) {
+            Log.d(TAG, "setSuppressed(true): close float/divider, cancel auto launch")
+            cancelAutoReturnHome()
+            closeFloat()
+            setDividerVisible(false)
+            removeCornerMask()
+        } else {
+            Log.d(TAG, "setSuppressed(false)")
+            if (autoLaunchWanted && !autoLaunched && !screenOffSuppressed) {
+                autoLaunched = true
+                scheduleLaunchAndReturnHome()
+            }
+        }
+    }
+
+    fun isSuppressed(): Boolean = suppressed
+
+    /** 屏幕关闭：关闭悬浮地图/分割条/圆角遮罩，取消自动启动与自动返回 */
+    fun onScreenOff() {
+        val hadPendingLaunch = autoLaunchTask != null
+        screenOffSuppressed = true
+        cancelAutoReturnHome()
+        if (hadPendingLaunch) autoLaunched = false
+        closeFloat()
+        setDividerVisible(false)
+        removeCornerMask()
+        Log.i(TAG, "屏幕关闭：关闭悬浮地图/分割条，取消自动启动与自动返回")
+    }
+
+    /** 屏幕点亮：解除熄屏屏蔽；若自动启动尚未执行，按原延迟补一次 */
+    fun resumeAfterScreenOff() {
+        if (!screenOffSuppressed) return
+        screenOffSuppressed = false
+        Log.i(TAG, "屏幕点亮：恢复地图自动启动判断")
+        if (!suppressed && autoLaunchWanted && !autoLaunched) {
+            autoLaunched = true
+            scheduleLaunchAndReturnHome()
         }
     }
 
@@ -398,7 +459,14 @@ class MapHost(
         pendingReturnShow = false
         autoReturnPending = true
         val launchDelayMs = UiTheme.mapLaunchDelaySec(context) * 1000L
-        val task = Runnable { launchAndReturnHome() }
+        val task = Runnable {
+            if (screenOffSuppressed || suppressed) {
+                Log.i(TAG, "跳过到点的自动启动地图（屏幕关闭/CarPlay 屏蔽）")
+                autoLaunched = false
+                return@Runnable
+            }
+            launchAndReturnHome()
+        }
         autoLaunchTask = task
         if (launchDelayMs > 0) mainHandler.postDelayed(task, launchDelayMs) else task.run()
     }
@@ -562,8 +630,9 @@ class MapHost(
     }
 
     private fun renderFloat(source: MapSource) {
-        if (source.floatShowAction == null) return
+        if (suppressed || source.floatShowAction == null) return
         container.post {
+            if (suppressed) return@post
             primeCache()
             sendFloatBroadcast(source.floatShowAction)
         }
@@ -691,7 +760,7 @@ class MapHost(
         showQueued = false
         val forced = showForced
         showForced = false
-        if (!floatEnabled) return@Runnable
+        if (!floatEnabled || suppressed) return@Runnable
         val src = current?.takeIf { it.type == MapSource.Type.EXTERNAL_FLOAT } ?: return@Runnable
         // 页面还在滚动：几何不可信，推迟到静止后再发（避免浮窗落到过渡位置 + 多建一次窗口）
         if (!primeCache()) {
@@ -718,6 +787,10 @@ class MapHost(
     }
 
     fun showFloat(force: Boolean = false) {
+        if (suppressed) {
+            floatEnabled = false
+            return
+        }
         floatEnabled = true
         if (current?.type != MapSource.Type.EXTERNAL_FLOAT) return
         if (force) showForced = true
@@ -738,6 +811,10 @@ class MapHost(
     /** 回到桌面：恢复高德悬浮窗（保留简单实现，兼容调用方）。
      *  自动启动地图回桌面的恢复广播由 goBackToNui 延迟统一发送，这里跳过避免连发两次。 */
     fun resumeFloat() {
+        if (suppressed) {
+            floatEnabled = false
+            return
+        }
         if (pendingReturnShow) {
             floatEnabled = true
             return
@@ -1330,6 +1407,7 @@ class MapHost(
     // 故分割条用独立的悬浮 overlay，z 序高于高德浮窗，常驻显示、可拖动。
 
     fun showDivider() {
+        if (suppressed) return
         if (dividerShown && dividerOverlay != null) {
             // 已存在：仅更新位置（竖条在高德浮窗外，无需置顶）
             updateDividerPosition()
@@ -1350,8 +1428,9 @@ class MapHost(
      *  【性能】角窗(8个)走 alpha 切换免 remove/add IPC；竖条单窗 updateViewLayout 移到屏外
      *  （既隐藏又防触摸穿透到其它 App），仅 1 次 IPC，可接受。 */
     fun setDividerVisible(visible: Boolean) {
-        setCornerMaskVisible(visible)
-        if (visible) {
+        val show = visible && !suppressed
+        setCornerMaskVisible(show)
+        if (show) {
             if (dividerOverlay == null) {
                 showDivider()
             } else {
@@ -1431,7 +1510,7 @@ class MapHost(
         val needDivider = voiceResumeDivider
         voiceResumeFloat = false
         voiceResumeDivider = false
-        if (!allowShow) return
+        if (!allowShow || suppressed) return
         if (needFloat) {
             // closeFloat 已把 floatEnabled 置 false，必须走 force 重建而不是 resumeFloat
             showFloat(force = true)
@@ -1792,6 +1871,12 @@ class MapHost(
         private const val DIVIDER_ICON_DP = 96
         /** autoLaunch 是否已执行过——静态变量，防止 Activity 重建导致重复启动外部地图 */
         private var autoLaunched = false
+        /** 屏幕已关闭：静态保存，屏蔽所有 MapHost 实例的自动启动 */
+        @Volatile private var screenOffSuppressed = false
+        /** 供 MainActivity 在 MapHost 尚未初始化时也能同步熄屏屏蔽状态 */
+        fun setScreenOffFlag(suppressed: Boolean) {
+            screenOffSuppressed = suppressed
+        }
         /** 右侧音乐栏最小宽度（dp）：低于此值音乐栏整体消失，地图吸附到最右端 */
         private const val MUSIC_PANEL_MIN_WIDTH_DP = 180
         /** 地图与音乐栏之间的间距（dp），与 MainActivity.syncRightPanel 保持一致 */

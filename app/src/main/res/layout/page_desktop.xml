@@ -33,6 +33,28 @@
             android:scaleType="centerInside"
             android:src="@drawable/ic_dock_map"
             android:tint="@color/text_primary" />
+
+        <!-- CarPlay 连接时替代悬浮地图：中央显示原厂 CarPlay 图标，点击整个区域启动 CarPlay -->
+        <LinearLayout
+            android:id="@+id/carPlayPlaceholder"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="@drawable/bg_panel"
+            android:clickable="true"
+            android:contentDescription="@string/carplay_placeholder_desc"
+            android:focusable="true"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <ImageView
+                android:id="@+id/carPlayPlaceholderIcon"
+                android:layout_width="96dp"
+                android:layout_height="96dp"
+                android:contentDescription="@null"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_carplay_original" />
+        </LinearLayout>
     </com.google.android.material.card.MaterialCardView>
 
     <!-- 右侧面板：导航按钮 / 时钟 / 音乐区（固定贴右缘，不随地图移动）。

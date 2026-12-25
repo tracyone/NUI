@@ -415,18 +415,28 @@ object CarProps {
     private const val PREFS_AUTO_CLOSE = "nui_car_auto"
     private const val KEY_AUTO_CLOSE_WINDOWS = "auto_close_windows"
     private const val KEY_SUMMER_MODE_ARMED = "summer_mode_armed"
-    private const val KEY_SUMMER_PULSE_MS = "summer_mode_pulse_ms"
+    private const val KEY_SUMMER_STEPS = "summer_mode_steps"
+    private const val KEY_SUMMER_HOLD_MS = "summer_mode_hold_ms"
+    private const val KEY_SUMMER_GAP_MS = "summer_mode_gap_ms"
     private const val AUTO_CLOSE_DEBOUNCE_MS = 15_000L
 
-    /** 夏天模式手动下降脉冲默认时长 / 允许范围（毫秒，可在桌面设置-汽车控制里调整） */
-    const val DEFAULT_SUMMER_PULSE_MS = 300
-    const val MIN_SUMMER_PULSE_MS = 50
-    const val MAX_SUMMER_PULSE_MS = 3_000
+    /** 夏天模式手动下降次数默认值 / 允许范围（纯数字，可在桌面设置-汽车控制里调整） */
+    const val DEFAULT_SUMMER_STEPS = 2
+    const val MIN_SUMMER_STEPS = 1
+    const val MAX_SUMMER_STEPS = 10
+    /** 每次发 MANUAL_DOWN(1) 到发 NO_ACTION(0) 之间的延时（毫秒） */
+    const val DEFAULT_SUMMER_HOLD_MS = 200
+    const val MIN_SUMMER_HOLD_MS = 50
+    const val MAX_SUMMER_HOLD_MS = 3_000
+    /** 两次下降之间的间隔（发 0 后到下一次发 1 前，毫秒） */
+    const val DEFAULT_SUMMER_GAP_MS = 200
+    const val MIN_SUMMER_GAP_MS = 50
+    const val MAX_SUMMER_GAP_MS = 3_000
 
     /*
      * 原厂车窗命令（VENDOR_CANTX_WINDOW_OPEN, 591411201）：
-     *   0 = 无动作（手动命令下相当于松开停止）
-     *   1 = 手动下降（按住语义，需要随后发 0 停止）
+     *   0 = 无动作（手动命令下相当于复位/停止请求）
+     *   1 = 手动下降（单次点动/固定步进）
      *   2 = 手动上升
      *   3 = 开启到 1~30%（25% 预置）
      *   4 = 开启到 31~99%（50% 预置）
@@ -434,7 +444,8 @@ object CarProps {
      *   6 = 关闭
      * 车窗状态（VENDOR_CANRX_WINDOW_DETAIL_OPEN_STATUS, 591409176）：
      *   0 = 关闭，1 = 1~30%，2 = 31~99%，3 = 全开，其它为无效。
-     * 夏天模式要留比 25% 更小的缝：先关闭，再发 1 保持一段脉冲时间，随后发 0 停止。
+     * 夏天模式要留比 25% 更小的缝：先关闭，再按设置的次数循环执行 MANUAL_DOWN，
+     * 每次发 1 后保持 holdMs 再发 0，两次之间等待 gapMs。
      */
     private const val WINDOW_CMD_MANUAL_DOWN = 1
     private const val WINDOW_CMD_NO_ACTION = 0
@@ -488,19 +499,51 @@ object CarProps {
             .getBoolean(KEY_SUMMER_MODE_ARMED, false)
     }
 
-    /** 夏天模式手动下降脉冲时长（毫秒），范围钳制在 MIN~MAX */
-    fun summerPulseMs(ctx: Context): Int {
+    /** 夏天模式手动下降次数，范围钳制在 MIN~MAX */
+    fun summerSteps(ctx: Context): Int {
         return ctx.getSharedPreferences(PREFS_AUTO_CLOSE, Context.MODE_PRIVATE)
-            .getInt(KEY_SUMMER_PULSE_MS, DEFAULT_SUMMER_PULSE_MS)
-            .coerceIn(MIN_SUMMER_PULSE_MS, MAX_SUMMER_PULSE_MS)
+            .getInt(KEY_SUMMER_STEPS, DEFAULT_SUMMER_STEPS)
+            .coerceIn(MIN_SUMMER_STEPS, MAX_SUMMER_STEPS)
     }
 
-    /** 保存夏天模式手动下降脉冲时长，返回实际保存值 */
-    fun setSummerPulseMs(ctx: Context, ms: Int): Int {
-        val clamped = ms.coerceIn(MIN_SUMMER_PULSE_MS, MAX_SUMMER_PULSE_MS)
+    /** 保存夏天模式手动下降次数，返回实际保存值 */
+    fun setSummerSteps(ctx: Context, steps: Int): Int {
+        val clamped = steps.coerceIn(MIN_SUMMER_STEPS, MAX_SUMMER_STEPS)
         ctx.getSharedPreferences(PREFS_AUTO_CLOSE, Context.MODE_PRIVATE).edit()
-            .putInt(KEY_SUMMER_PULSE_MS, clamped).apply()
-        Log.i(TAG, "summerMode: pulseMs=$clamped")
+            .putInt(KEY_SUMMER_STEPS, clamped).apply()
+        Log.i(TAG, "summerMode: steps=$clamped")
+        return clamped
+    }
+
+    /** 1 到 0 之间的延时（毫秒），范围钳制在 MIN~MAX */
+    fun summerHoldMs(ctx: Context): Int {
+        return ctx.getSharedPreferences(PREFS_AUTO_CLOSE, Context.MODE_PRIVATE)
+            .getInt(KEY_SUMMER_HOLD_MS, DEFAULT_SUMMER_HOLD_MS)
+            .coerceIn(MIN_SUMMER_HOLD_MS, MAX_SUMMER_HOLD_MS)
+    }
+
+    /** 保存 1 到 0 之间的延时（毫秒），返回实际保存值 */
+    fun setSummerHoldMs(ctx: Context, ms: Int): Int {
+        val clamped = ms.coerceIn(MIN_SUMMER_HOLD_MS, MAX_SUMMER_HOLD_MS)
+        ctx.getSharedPreferences(PREFS_AUTO_CLOSE, Context.MODE_PRIVATE).edit()
+            .putInt(KEY_SUMMER_HOLD_MS, clamped).apply()
+        Log.i(TAG, "summerMode: holdMs=$clamped")
+        return clamped
+    }
+
+    /** 两次下降之间的间隔（毫秒），范围钳制在 MIN~MAX */
+    fun summerGapMs(ctx: Context): Int {
+        return ctx.getSharedPreferences(PREFS_AUTO_CLOSE, Context.MODE_PRIVATE)
+            .getInt(KEY_SUMMER_GAP_MS, DEFAULT_SUMMER_GAP_MS)
+            .coerceIn(MIN_SUMMER_GAP_MS, MAX_SUMMER_GAP_MS)
+    }
+
+    /** 保存两次下降之间的间隔（毫秒），返回实际保存值 */
+    fun setSummerGapMs(ctx: Context, ms: Int): Int {
+        val clamped = ms.coerceIn(MIN_SUMMER_GAP_MS, MAX_SUMMER_GAP_MS)
+        ctx.getSharedPreferences(PREFS_AUTO_CLOSE, Context.MODE_PRIVATE).edit()
+            .putInt(KEY_SUMMER_GAP_MS, clamped).apply()
+        Log.i(TAG, "summerMode: gapMs=$clamped")
         return clamped
     }
 
@@ -653,54 +696,92 @@ object CarProps {
         if (acted) Log.i(TAG, "autoClose: 已下发关窗/天窗关闭命令")
     }
 
+    /** 调试用：立即执行一次当前参数的夏天模式动作（不需要锁车/语音，不消耗待执行标记，车辆运行中也可测）。 */
+    fun testSummerWindows(ctx: Context) {
+        val app = ctx.applicationContext
+        autoCloseExecutor.execute {
+            performSummerWindows(app, allowWhileRunning = true, consumeArmed = false)
+        }
+    }
+
     /**
-     * 夏天模式：锁车时四窗先全关，再通过“手动下降脉冲”留小缝。
-     *
-     * 原厂固定档位最小只有命令 3（25%），状态回读也只有 0/1~30%/31~99%/全开四档。
-     * 为了留出比 25% 更小的缝：非关闭状态先全关（命令 6）并确认回读 0，
-     * 再同时下发命令 1（MANUAL_DOWN）保持 summerPulseMs 毫秒，随后下发命令 0 停止，
-     * 最后等四窗都稳定在状态 1（1~30%）。
-     * 脉冲时长可在桌面设置-汽车控制里调整；执行一次后清除使能，下次锁车不再生效。
+     * 夏天模式：锁车时四窗先全关，再按设置次数循环执行 MANUAL_DOWN：
+     * 每次发 1 后等待 holdMs 再发 0，两次下降之间等待 gapMs。
+     * 执行一次后清除使能，下次锁车不再生效。
      */
-    private fun performSummerWindows(ctx: Context) {
+    private fun performSummerWindows(
+        ctx: Context,
+        allowWhileRunning: Boolean = false,
+        consumeArmed: Boolean = true,
+    ) {
         try {
             val initial = WINDOW_AREAS.map { autoInt(ctx, PROP_WINDOW_DETAIL_OPEN_STATUS, it) }
             val toClose = WINDOW_AREAS.filterIndexed { idx, _ -> initial[idx] != WINDOW_STATE_CLOSED }
-            val pulseMs = summerPulseMs(ctx)
-            Log.i(TAG, "summerMode: start states=$initial, closeAreas=$toClose, pulseMs=$pulseMs")
+            val steps = summerSteps(ctx)
+            val holdMs = summerHoldMs(ctx)
+            val gapMs = summerGapMs(ctx)
+            Log.i(
+                TAG,
+                "summerMode: start states=$initial, closeAreas=$toClose, " +
+                    "steps=$steps, holdMs=$holdMs, gapMs=$gapMs test=${!consumeArmed}"
+            )
             if (toClose.isNotEmpty()) {
                 for (area in toClose) {
                     setInt(ctx, CABIN, PROP_WINDOW_AUTO_CLOSE, area, WINDOW_CMD_CLOSE)
                 }
                 val closed = waitWindowStates(
-                    ctx, toClose, SUMMER_CLOSE_TIMEOUT_MS, 300L
+                    ctx, toClose, SUMMER_CLOSE_TIMEOUT_MS, 300L, allowWhileRunning
                 ) { it == WINDOW_STATE_CLOSED }
                 if (!closed) {
-                    Log.w(TAG, "summerMode: 关到底超时，放弃脉冲下降 states=${readWindowStates(ctx)}")
+                    Log.w(TAG, "summerMode: 关到底超时，放弃下降 states=${readWindowStates(ctx)}")
                     return
                 }
             }
-            for (area in WINDOW_AREAS) {
-                setInt(ctx, CABIN, PROP_WINDOW_AUTO_CLOSE, area, WINDOW_CMD_MANUAL_DOWN)
+            if (!allowWhileRunning && isVehicleRunning(ctx)) {
+                Log.i(TAG, "summerMode: 车辆启动，中止下降")
+                return
             }
-            try {
-                Thread.sleep(pulseMs.toLong())
-            } catch (_: InterruptedException) {
-                Thread.currentThread().interrupt()
-            } finally {
+            for (i in 0 until steps) {
+                if (!allowWhileRunning && isVehicleRunning(ctx)) {
+                    Log.i(TAG, "summerMode: 车辆启动，中止下降")
+                    return
+                }
                 for (area in WINDOW_AREAS) {
-                    setInt(ctx, CABIN, PROP_WINDOW_AUTO_CLOSE, area, WINDOW_CMD_NO_ACTION)
+                    setInt(ctx, CABIN, PROP_WINDOW_AUTO_CLOSE, area, WINDOW_CMD_MANUAL_DOWN)
+                }
+                try {
+                    Thread.sleep(holdMs.toLong())
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return
+                } finally {
+                    for (area in WINDOW_AREAS) {
+                        setInt(ctx, CABIN, PROP_WINDOW_AUTO_CLOSE, area, WINDOW_CMD_NO_ACTION)
+                    }
+                }
+                Log.i(TAG, "summerMode: manual down ${i + 1}/$steps, holdMs=$holdMs")
+                if (i < steps - 1) {
+                    try {
+                        Thread.sleep(gapMs.toLong())
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        return
+                    }
                 }
             }
             val reached = waitWindowStates(
-                ctx, WINDOW_AREAS.toList(), SUMMER_OPEN_TIMEOUT_MS, SUMMER_STABLE_MS
-            ) { it == WINDOW_STATE_1_TO_30 }
+                ctx, WINDOW_AREAS.toList(), SUMMER_OPEN_TIMEOUT_MS, SUMMER_STABLE_MS, allowWhileRunning
+            ) { it != null && it != WINDOW_STATE_CLOSED }
             Log.i(TAG, "summerMode: final states=${readWindowStates(ctx)}, reachedGap=$reached")
         } catch (t: Throwable) {
             Log.w(TAG, "summerMode: 执行失败 ${rootCause(t)}")
         } finally {
-            setSummerModeArmed(ctx, false)
-            Log.i(TAG, "summerMode: consumed")
+            if (consumeArmed) {
+                setSummerModeArmed(ctx, false)
+                Log.i(TAG, "summerMode: consumed")
+            } else {
+                Log.i(TAG, "summerMode: test done (armed unchanged)")
+            }
         }
     }
 
@@ -712,12 +793,13 @@ object CarProps {
         areas: List<Int>,
         timeoutMs: Long,
         stableMs: Long,
+        allowWhileRunning: Boolean = false,
         match: (Int?) -> Boolean,
     ): Boolean {
         val deadline = SystemClock.elapsedRealtime() + timeoutMs
         var stableSince = 0L
         while (SystemClock.elapsedRealtime() < deadline) {
-            if (isVehicleRunning(ctx)) {
+            if (!allowWhileRunning && isVehicleRunning(ctx)) {
                 Log.i(TAG, "summerMode: 车辆启动，中止等待")
                 return false
             }

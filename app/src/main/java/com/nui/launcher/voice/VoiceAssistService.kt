@@ -57,10 +57,10 @@ class VoiceAssistService : AccessibilityService() {
         private const val WATCH_MS = 500L
         /** CarPlay 窗口状态刷新防抖：窗口切换事件后等窗口列表稳定再查 */
         private const val CARPLAY_REFRESH_DELAY_MS = 120L
-        /** CarPlay 界面回到前台后，延迟一会再隐藏系统底部 Dock，避开语音窗口退出动画 */
-        private const val CARPLAY_DOCK_HIDE_DELAY_MS = 180L
+        /** CarPlay 界面回到前台后，等界面/语音窗口切换稳定（约 1 秒）再隐藏系统底部 Dock */
+        private const val CARPLAY_DOCK_HIDE_DELAY_MS = 1000L
         /** 隐藏 Dock 的无障碍悬浮层驻留时长：等系统完成一次系统栏可见性计算后自动移除 */
-        private const val CARPLAY_DOCK_HIDE_DWELL_MS = 200L
+        private const val CARPLAY_DOCK_HIDE_DWELL_MS = 320L
         /** 两次隐藏 Dock 的最短间隔，防止窗口事件抖动导致反复抢焦点 */
         private const val CARPLAY_DOCK_HIDE_COOLDOWN_MS = 800L
         /** 只隐藏导航栏/Dock（不改变内容区），同时保持状态栏全屏避免顶部状态栏闪一下 */
@@ -154,9 +154,12 @@ class VoiceAssistService : AccessibilityService() {
     private var voiceActiveOnCarPlay = false
 
     private val dockHideShowRunnable = Runnable { showDockHideOverlay() }
-    private val dockHideFinishRunnable = Runnable { dismissDockHideOverlay() }
+    private val dockHideFinishRunnable = Runnable { dismissDockHideOverlay(scheduleRetry = true) }
     private var dockHideView: View? = null
     private var lastDockHideAt = 0L
+    /** 本次悬浮层是否真正拿到了窗口焦点（拿不到焦点系统栏不会隐藏，需再试一次） */
+    private var dockHideGotFocus = false
+    private var dockHideRetryCount = 0
 
     /** CarPlay 界面是否在前台：只认应用窗口，忽略 NUI 自己的悬浮窗 */
     private fun refreshCarPlayForeground() {
@@ -191,36 +194,56 @@ class VoiceAssistService : AccessibilityService() {
 
     private fun scheduleCarPlayDockHide() {
         handler.removeCallbacks(dockHideShowRunnable)
+        dockHideRetryCount = 0
         handler.postDelayed(dockHideShowRunnable, CARPLAY_DOCK_HIDE_DELAY_MS)
     }
 
     /**
      * 用无障碍悬浮窗（TYPE_ACCESSIBILITY_OVERLAY）短暂成为焦点窗口并声明隐藏导航栏。
      *
-     * NUI 桌面/设置隐藏 Dock 用的是同一组 HIDE_NAVIGATION + IMMERSIVE_STICKY 标志，但 Android 9
-     * 只看当前焦点窗口的 systemUiVisibility；CarPlay 在前台时，NUI 改自己窗口无效。
-     * 这里借一个 1x1 透明、不可触摸的无障碍悬浮窗提交同样的标志，只驻留 200ms 就移除，
-     * 把焦点还给 CarPlay（不启动 Activity，不会让 CarPlay 进入 pause/重启，也不占用语音助手期间的按键焦点）。
+     * Android 9 只看当前焦点窗口的 systemUiVisibility；CarPlay 在前台时 NUI 改自己窗口无效。
+     * 之前 1x1 的小窗在实车没生效，怀疑小窗尺寸不满足系统全屏/焦点窗口策略：
+     * 这里改为 MATCH_PARENT + FLAG_FULLSCREEN 的透明不可触摸窗口，并显式 requestFocus / 监听焦点，
+     * 拿到焦点后立刻再次提交沉浸标志；驻留 320ms 等系统栏完成一次计算即移除，把焦点还给 CarPlay。
+     * 不启动 Activity，不会让 CarPlay 进入 pause/重启。
      */
     private fun showDockHideOverlay() {
         val now = SystemClock.elapsedRealtime()
-        if (now - lastDockHideAt < CARPLAY_DOCK_HIDE_COOLDOWN_MS) return
         if (!CarPlaySession.isForeground) return
+        if (VoiceAssistBus.active) {
+            handler.removeCallbacks(dockHideShowRunnable)
+            handler.postDelayed(dockHideShowRunnable, 400L)
+            return
+        }
+        if (now - lastDockHideAt < CARPLAY_DOCK_HIDE_COOLDOWN_MS) return
         lastDockHideAt = now
-        dismissDockHideOverlay()
+        dismissDockHideOverlay(scheduleRetry = false)
+        dockHideGotFocus = false
+        dockHideRetryCount++
         runCatching {
             val wm = getSystemService(WINDOW_SERVICE) as WindowManager
-            val view = View(this).apply {
+            val view = object : View(this) {
+                override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+                    super.onWindowFocusChanged(hasWindowFocus)
+                    Log.i(TAG, "CarPlay dock: overlay windowFocus=$hasWindowFocus")
+                    if (hasWindowFocus) {
+                        dockHideGotFocus = true
+                        @Suppress("DEPRECATION")
+                        systemUiVisibility = CARPLAY_IMMERSIVE_FLAGS
+                    }
+                }
+            }.apply {
                 setBackgroundColor(Color.TRANSPARENT)
                 @Suppress("DEPRECATION")
                 systemUiVisibility = CARPLAY_IMMERSIVE_FLAGS
             }
             val lp = WindowManager.LayoutParams(
-                1,
-                1,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                    WindowManager.LayoutParams.FLAG_FULLSCREEN or
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                     WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
                     WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
@@ -235,19 +258,34 @@ class VoiceAssistService : AccessibilityService() {
             }
             wm.addView(view, lp)
             dockHideView = view
-            Log.i(TAG, "CarPlay dock: accessibility overlay shown")
+            view.requestFocus()
+            view.post {
+                if (dockHideView === view) {
+                    @Suppress("DEPRECATION")
+                    view.systemUiVisibility = CARPLAY_IMMERSIVE_FLAGS
+                    view.requestFocus()
+                }
+            }
+            Log.i(TAG, "CarPlay dock: fullscreen overlay shown")
             handler.removeCallbacks(dockHideFinishRunnable)
             handler.postDelayed(dockHideFinishRunnable, CARPLAY_DOCK_HIDE_DWELL_MS)
         }.onFailure { Log.w(TAG, "CarPlay dock: overlay failed: $it") }
     }
 
-    private fun dismissDockHideOverlay() {
+    private fun dismissDockHideOverlay(scheduleRetry: Boolean = false) {
         handler.removeCallbacks(dockHideFinishRunnable)
         val v = dockHideView ?: return
+        val gotFocus = dockHideGotFocus
         dockHideView = null
         runCatching {
             (getSystemService(WINDOW_SERVICE) as WindowManager).removeViewImmediate(v)
         }.onFailure { Log.w(TAG, "CarPlay dock: remove overlay failed: $it") }
+        // 没抢到焦点说明被语音窗口/系统窗口挡住，最多再补一次（避开冷却即可）
+        if (scheduleRetry && !gotFocus && dockHideRetryCount < 2 &&
+            CarPlaySession.isForeground && !VoiceAssistBus.active) {
+            lastDockHideAt = 0L
+            handler.postDelayed(dockHideShowRunnable, 260L)
+        }
     }
 
     private val finalizeRunnable = Runnable { dispatchCommand() }
@@ -577,6 +615,7 @@ class VoiceAssistService : AccessibilityService() {
     private fun resetCarPlayState() {
         lastCarPlayOnTop = false
         voiceActiveOnCarPlay = false
+        dockHideRetryCount = 0
         handler.removeCallbacks(dockHideShowRunnable)
         dismissDockHideOverlay()
     }

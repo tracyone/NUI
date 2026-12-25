@@ -33,6 +33,7 @@ import android.content.BroadcastReceiver
 import android.content.IntentFilter
 import com.nui.launcher.AutoReturn
 import com.nui.launcher.car.CarAudioSourceController
+import com.nui.launcher.car.CarPlaySession
 import com.nui.launcher.UiTheme
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -81,6 +82,12 @@ class MusicHost(
     private val lbm = LocalBroadcastManager.getInstance(context)
     private var hasPermission = false
     private val handler = Handler(Looper.getMainLooper())
+    /** 尚未到点的自动启动音乐任务，CarPlay 连接后可立即取消 */
+    private var autoLaunchTask: Runnable? = null
+    /** 当前 NUI 启动周期内是否曾请求过自动启动音乐（CarPlay 连接时延后，断开后可补执行） */
+    private var autoLaunchWanted = false
+    /** 自动启动音乐触发的自动返回桌面 token，CarPlay 连接时取消，避免把 CarPlay 拉回桌面 */
+    private var autoLaunchReturnToken: Int? = null
     /** 网络歌词数据源：按歌名+歌手从网易云抓 LRC（酷我车机版不暴露歌词接口，原 AIDL 方案已废弃） */
     private val lyricFetcher = LyricFetcher(context)
     /** 当前已发起网络抓词的歌 key（"title||artist"），用于防止同一首重复请求 */
@@ -202,6 +209,10 @@ class MusicHost(
         if (!ttsPausedMusic) return
         ttsPausedMusic = false
         // 与「用户按播放按钮」同路径：先清暂停标志，再 play()
+        if (screenOffSuppressed || carPlaySuppressed) {
+            Log.i(TAG, "播报结束：屏幕关闭/CarPlay 屏蔽中，不恢复音乐")
+            return
+        }
         userPaused = false
         cancelAllAuto()
         runCatching { currentController?.transportControls?.play() }
@@ -226,6 +237,10 @@ class MusicHost(
     fun resumeAfterVideo() {
         if (!videoPausedMusic) return
         videoPausedMusic = false
+        if (screenOffSuppressed || carPlaySuppressed) {
+            Log.i(TAG, "视频结束：屏幕关闭/CarPlay 屏蔽中，不恢复音乐")
+            return
+        }
         userPaused = false
         cancelAllAuto()
         runCatching { currentController?.transportControls?.play() }
@@ -259,14 +274,74 @@ class MusicHost(
         Log.i(TAG, "CarPlay 进入前台：暂停音乐 ${c.packageName}")
     }
 
+    /**
+     * CarPlay 连接状态变化时屏蔽/恢复"启动桌面后自动启动音乐"及它带出的自动播放、自动返回桌面。
+     * 连接时取消所有尚未执行的自动启动/自动播放/自动返回，避免 CarPlay 界面被音乐或 HOME 打断；
+     * 断开后若本次 NUI 启动还没自动启动过音乐，再按原配置延迟补一次（与地图自动启动一致）。
+     */
+    fun setCarPlaySuppressed(suppressed: Boolean) {
+        if (carPlaySuppressed == suppressed) return
+        carPlaySuppressed = suppressed
+        if (suppressed) {
+            autoLaunchTask?.let { handler.removeCallbacks(it) }
+            autoLaunchTask = null
+            autoLaunchReturnToken?.let { AutoReturn.cancel(it) }
+            autoLaunchReturnToken = null
+            cancelAllAuto()
+            Log.i(TAG, "CarPlay 已连接：取消待执行的自动启动音乐/自动播放/自动返回")
+        } else {
+            Log.i(TAG, "CarPlay 已断开：恢复自动启动音乐判断")
+            if (autoLaunchWanted && !autoLaunched && !screenOffSuppressed &&
+                UiTheme.musicAutoLaunchEnabled(context) &&
+                !runCatching { CarPlaySession.isLinked(context) }.getOrDefault(false)
+            ) {
+                prefs.getString(KEY_APP, null)?.let { scheduleAutoLaunch(it) }
+            }
+        }
+    }
+
+    /** 屏幕关闭：暂停当前音乐（等同用户暂停，不自动恢复），并取消自动启动/自动播放/自动返回 */
+    fun pauseForScreenOff() {
+        screenOffSuppressed = true
+        val hadPendingAutoLaunch = autoLaunchTask != null
+        autoLaunchTask?.let { handler.removeCallbacks(it) }
+        autoLaunchTask = null
+        if (hadPendingAutoLaunch) autoLaunched = false
+        autoLaunchReturnToken?.let { AutoReturn.cancel(it) }
+        autoLaunchReturnToken = null
+        cancelAllAuto()
+        Log.i(TAG, "屏幕关闭：取消待执行的自动启动音乐/自动播放/自动返回")
+        val c = currentController
+        val st = c?.playbackState
+        if (c != null && st?.state == PlaybackState.STATE_PLAYING) {
+            userPause()
+            runCatching { c.transportControls.pause() }
+            Log.i(TAG, "屏幕关闭：暂停音乐 ${c.packageName}")
+        } else {
+            Log.i(TAG, "屏幕关闭：当前无播放中的音乐（package=${c?.packageName} state=${st?.state}）")
+        }
+    }
+
+    /** 屏幕点亮：解除屏蔽；若自动启动此前还排在队列里（尚未执行），按原配置重新延迟启动 */
+    fun resumeAfterScreenOff() {
+        val wasSuppressed = screenOffSuppressed
+        screenOffSuppressed = false
+        if (wasSuppressed) Log.i(TAG, "屏幕点亮：恢复自动启动音乐判断")
+        val linked = carPlaySuppressed ||
+            runCatching { CarPlaySession.isLinked(context) }.getOrDefault(false)
+        if (!linked && autoLaunchWanted && !autoLaunched && UiTheme.musicAutoLaunchEnabled(context)) {
+            prefs.getString(KEY_APP, null)?.let { scheduleAutoLaunch(it) }
+        }
+    }
+
     /** 语音助手窗口消失后恢复音乐：只恢复被语音暂停的音乐，用户自己暂停的不受影响。 */
     fun resumeAfterVoice() {
         if (!voicePausedMusic) return
         voicePausedMusic = false
         // 语音期间如果又开始了视频播放或 NUI 正在播报，不能把音乐放出来抢声音；
         // 这两种情况各自有恢复入口（resumeAfterVideo / resumeAfterTts），这里只丢弃记录。
-        if (uiSuspended || ttsPausedMusic) {
-            Log.i(TAG, "语音结束：视频/播报占用中，不恢复音乐")
+        if (uiSuspended || ttsPausedMusic || screenOffSuppressed || carPlaySuppressed) {
+            Log.i(TAG, "语音结束：视频/播报占用或屏幕关闭/CarPlay 屏蔽中，不恢复音乐")
             return
         }
         userPaused = false
@@ -610,23 +685,56 @@ class MusicHost(
         if (autoLaunched) return
         if (!UiTheme.musicAutoLaunchEnabled(context)) return
         val pkg = prefs.getString(KEY_APP, null) ?: return
+        autoLaunchWanted = true
+        // 直接在首次调度前读一次 USB 连接状态：NUI 启动前手机已连接时，
+        // 桌面占位/主线程状态可能还没同步，不能等 CarPlay 检测回调再拦，否则定时任务已经排上。
+        val linked = carPlaySuppressed ||
+            runCatching { CarPlaySession.isLinked(context) }.getOrDefault(false)
+        if (screenOffSuppressed) {
+            Log.i(TAG, "屏幕已关闭，屏蔽自动启动音乐（$pkg）")
+            return
+        }
+        if (linked) {
+            Log.i(TAG, "CarPlay 已连接，屏蔽自动启动音乐（$pkg）")
+            return
+        }
+        scheduleAutoLaunch(pkg)
+    }
+
+    /** 按配置延迟自动启动绑定音乐；调用前需确认未处于 CarPlay 屏蔽状态 */
+    private fun scheduleAutoLaunch(pkg: String) {
+        if (autoLaunched || carPlaySuppressed || screenOffSuppressed) return
         autoLaunched = true
         val delaySec = UiTheme.musicAutoLaunchDelaySec(context)
         val returnSec = UiTheme.musicAutoReturnDelaySec(context)
         val returnDelayMs = ((returnSec - delaySec).coerceAtLeast(1)) * 1000L
         Log.i(TAG, "自动启动音乐 $pkg，延迟 $delaySec 秒，返回时刻 $returnSec 秒")
-        handler.postDelayed({
+        val task = Runnable {
+            autoLaunchTask = null
+            if (screenOffSuppressed) {
+                Log.i(TAG, "屏幕已关闭，跳过到点的自动启动音乐 $pkg")
+                autoLaunched = false
+                return@Runnable
+            }
+            if (carPlaySuppressed) {
+                Log.i(TAG, "CarPlay 已连接，跳过到点的自动启动音乐 $pkg")
+                autoLaunched = false
+                return@Runnable
+            }
             prepareAudioSourceForFirstPlay()
-            launchPreferredApp(autoReturn = true, returnDelayMs = returnDelayMs)
+            autoLaunchReturnToken = launchPreferredApp(autoReturn = true, returnDelayMs = returnDelayMs)
             // 启动后等 App 冷启动 + MediaSession 就绪，再补一次 play 开始播放；
             // 车机音乐 App 冷启动慢，双保险：8 秒、12 秒各试一次（已播放则跳过）。
-            handler.postDelayed({ autoPlay() }, AUTO_PLAY_DELAY_MS)
-            handler.postDelayed({ autoPlay() }, AUTO_PLAY_DELAY_MS + 4000L)
-        }, delaySec * 1000L)
+            scheduleAuto(AUTO_PLAY_DELAY_MS) { autoPlay() }
+            scheduleAuto(AUTO_PLAY_DELAY_MS + 4000L) { autoPlay() }
+        }
+        autoLaunchTask = task
+        handler.postDelayed(task, delaySec * 1000L)
     }
 
     /** 自动启动后开始播放：绑定 App 会话就绪且未在播放时补一次 play（幂等，重复调用无害）。 */
     private fun autoPlay() {
+        if (screenOffSuppressed || carPlaySuppressed) return
         val c = currentController ?: return
         val bound = prefs.getString(KEY_APP, null) ?: return
         if (c.packageName != bound) return
@@ -1195,12 +1303,14 @@ class MusicHost(
         userPaused = false
         c.transportControls.play()
         handler.postDelayed({
-            if (userPaused || isPlaying(c.playbackState)) return@postDelayed
+            if (userPaused || screenOffSuppressed || carPlaySuppressed || isPlaying(c.playbackState)) return@postDelayed
             val bound = prefs.getString(KEY_APP, null) ?: return@postDelayed
             if (bound != c.packageName || primeAttemptedPkg == bound) return@postDelayed
             primeAttemptedPkg = bound
             launchPreferredApp(autoReturn = true)
-            scheduleAuto(8800L) { if (!userPaused) c.transportControls.play() }
+            scheduleAuto(8800L) {
+                if (!userPaused && !screenOffSuppressed && !carPlaySuppressed) c.transportControls.play()
+            }
         }, 1200L)
     }
 
@@ -1257,7 +1367,7 @@ class MusicHost(
     }
 
     private fun maybeAutoResume() {
-        if (userPaused) return
+        if (userPaused || screenOffSuppressed || carPlaySuppressed) return
         val now = System.currentTimeMillis()
         // 用户刚点过暂停（2s 内），不自动恢复（避免和用户操作竞争）
         if (now - lastUserPauseAt < 2000L) return
@@ -1279,7 +1389,7 @@ class MusicHost(
     private var autoResumeFailedAt = 0L
 
     private fun doAutoResumePlay(controller: MediaController) {
-        if (userPaused) return
+        if (userPaused || screenOffSuppressed || carPlaySuppressed) return
         // 双保险：用户 2s 内手动暂停过也直接放弃（cancelAllAuto 后这里基本不会走到）
         if (System.currentTimeMillis() - lastUserPauseAt < 2000L) return
         prepareAudioSourceForFirstPlay()
@@ -1290,7 +1400,7 @@ class MusicHost(
         // 每发一次 play 就跳过一首歌 —— 原来 3 次重试等于连跳 3 首，这就是"自己跳到下一首"。
         scheduleAuto(2000L) {
             val st = controller.playbackState?.state
-            if (!userPaused && st == PlaybackState.STATE_PAUSED) {
+            if (!userPaused && !screenOffSuppressed && !carPlaySuppressed && st == PlaybackState.STATE_PAUSED) {
                 autoResumeFailedAt = android.os.SystemClock.elapsedRealtime()
                 Log.i(TAG, "自动恢复未生效，冷却 60s 不再尝试（避免触发 App 连跳下一首）")
             }
@@ -1402,7 +1512,7 @@ class MusicHost(
      *                   不自动返回时，地图/歌词浮窗的恢复交给 MainActivity.onResume() 的 resumeFloat()。
      * @param returnDelayMs 自动返回桌面的延迟（默认 3 秒；自动启动音乐按配置的启动/返回时刻计算）
      */
-    private fun launchPreferredApp(autoReturn: Boolean = true, returnDelayMs: Long = 3000L) {
+    private fun launchPreferredApp(autoReturn: Boolean = true, returnDelayMs: Long = 3000L): Int? {
         val pkg = prefs.getString(KEY_APP, null)
         if (pkg != null) {
             // 车机版音乐 App（如酷我车机版）可能没有 LAUNCHER activity，getLaunchIntentForPackage 返回 null，
@@ -1417,12 +1527,12 @@ class MusicHost(
                 onHideFloat?.invoke()
                 runCatching { context.startActivity(i) }
                 // 用户主动进入 App：停留，不自动回桌面（浮窗随 onResume 恢复）
-                if (!autoReturn) return
+                if (!autoReturn) return null
                 // 延迟返回 NUI；车机音乐 App 冷启动慢，统一交给 AutoReturn 按 NUI 生命周期重试，
                 // 避免 App 初始化完成晚于固定两次 HOME 后又抢回前台。
                 // 带 EXTRA_AUTO_BACK：只保持当前页，不触发 onNewIntent 的 page 切换/外部恢复逻辑
                 val backDelayMs = returnDelayMs.coerceAtLeast(500L)
-                AutoReturn.schedule(
+                return AutoReturn.schedule(
                     context = context,
                     delayMs = backDelayMs,
                     forceDesktop = false,
@@ -1431,11 +1541,11 @@ class MusicHost(
                         handler.postDelayed({ onShowFloat?.invoke() }, 2500L)
                     },
                 )
-                return
             }
             NuiToast.show(context, "无法启动已绑定的音乐 App（$pkg）", Toast.LENGTH_SHORT)
         }
         pickPreferredApp()
+        return null
     }
 
     /** 清理回调，Activity 销毁时调用 */
@@ -2315,6 +2425,14 @@ class MusicHost(
         var lastUserPauseAt = 0L
         /** 自动启动音乐是否已执行过——静态变量，防止 Activity 重建导致重复启动 */
         @Volatile private var autoLaunched = false
+        /** CarPlay 已连接（桌面由 CarPlay 占位接管）：静态保存，屏蔽所有 MusicHost 实例的自动启动/自动播放/自动返回 */
+        @Volatile private var carPlaySuppressed = false
+        /** 屏幕已关闭：静态保存，屏蔽所有 MusicHost 实例的自动启动/自动播放/自动恢复 */
+        @Volatile private var screenOffSuppressed = false
+        /** 供 MainActivity 在 MusicHost 尚未初始化时也能同步熄屏屏蔽状态 */
+        fun setScreenOffFlag(suppressed: Boolean) {
+            screenOffSuppressed = suppressed
+        }
         /**
          * 进程内唯一的悬浮歌词窗口。
          * 多个 MainActivity 实例（不同 task 同时存活）会各建一个 MusicHost，若各挂一个窗就会出现
