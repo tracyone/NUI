@@ -469,7 +469,7 @@ class SettingsDialog(context: Context) : Dialog(context) {
             applySettingsTheme()
             (context as? com.nui.launcher.MainActivity)?.refreshForThemeChange()
         }
-        // 天气源：原车天气源（默认）/ NUI 旧天气源（Open-Meteo）
+        // 天气源：vehicle.baidu.com（默认）/ api.open-meteo.com（NUI 旧源）
         findViewById<View>(R.id.optWeatherSourceCar).setOnClickListener {
             WeatherFetcher.Source.set(context, WeatherFetcher.Source.CAR)
             renderAppearance()

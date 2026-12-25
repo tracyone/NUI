@@ -1579,7 +1579,14 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** 桌面右侧面板时间下方的天气行：NUI 矢量天气图标（蓝色）+ 城市/温度/描述；同时刷新音乐卡无封面时的原厂天气背景。 */
+    /** 首页与负一屏共用同一套天气图标样式（原白色矢量、无额外着色、0.92 透明度） */
+    private fun applyWeatherIcon(iv: ImageView, code: Int) {
+        iv.setImageResource(weatherIconRes(code))
+        iv.colorFilter = null
+        iv.alpha = 0.92f
+    }
+
+    /** 桌面右侧面板时间下方的天气行：NUI 矢量天气图标（与负一屏一致）+ 城市/温度/描述；同时刷新音乐卡无封面时的原厂天气背景。 */
     private fun updateDesktopWeather(info: WeatherFetcher.WeatherInfo?) {
         val row = weatherRow ?: return
         if (info == null) {
@@ -1594,9 +1601,7 @@ class MainActivity : AppCompatActivity() {
         parts.add("${info.temperature.toInt()}°")
         if (info.description.isNotBlank()) parts.add(info.description)
         weatherText?.text = parts.joinToString("  ")
-        weatherIcon?.setImageResource(weatherIconRes(info.weatherCode))
-        // 白色矢量图标统一染成天气蓝，避免之前跟随文字 tint 成纯黑
-        weatherIcon?.setColorFilter(0xFF6AA8EE.toInt())
+        weatherIcon?.let { applyWeatherIcon(it, info.weatherCode) }
         if (navInfoHost?.isNavActive() != true) row.visibility = View.VISIBLE
         // 右侧面板整块铺原厂天气图（无音乐封面时可见；有封面时 rightPanelCover 在上层遮挡）
         // 原厂图自带约 58% 透明，先垫一层同主题底色避免直接被壁纸穿透“看不见”
@@ -1628,9 +1633,9 @@ class MainActivity : AppCompatActivity() {
         if (info.description.isNotBlank()) parts.add(info.description)
         if (hi > lo) parts.add("$lo°~$hi°")
         tv.text = parts.joinToString("  ")
-        minusRoot?.findViewById<ImageView>(R.id.minusWeatherIcon)?.setImageResource(
-            weatherIconRes(info.weatherCode)
-        )
+        minusRoot?.findViewById<ImageView>(R.id.minusWeatherIcon)?.let {
+            applyWeatherIcon(it, info.weatherCode)
+        }
         row.visibility = View.VISIBLE
     }
 
