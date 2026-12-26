@@ -17,12 +17,11 @@ object StockHome {
     const val PKG_STOCK_HOME = "__nui_stock_home__"
     const val LABEL_STOCK_HOME = "原车桌面"
 
-    /** 构造代表"原车桌面"的虚拟 AppModel，图标用系统级返回Home/房子 icon（tint 白色） */
+    /** 构造代表"原车桌面"的虚拟 AppModel，图标用原车固件提取的现代椭圆标（tint 跟随 Dock 深浅） */
     fun model(context: Context): AppModel {
         val pm = context.packageManager
         val baseIcon: Drawable = runCatching {
-            // 用内置的 回家 图标，语义最贴近
-            ContextCompat.getDrawable(context, R.drawable.ic_nav_home)!!.mutate()
+            ContextCompat.getDrawable(context, R.drawable.ic_stock_home_hyundai)!!.mutate()
         }.recoverCatching {
             // 兜底：取第一个其它 Launcher 的图标；再兜底用启动器前景
             firstOtherLauncherIntent(context, pm)?.component?.packageName

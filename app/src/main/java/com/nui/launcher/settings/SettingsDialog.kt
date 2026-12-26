@@ -1392,6 +1392,13 @@ class SettingsDialog(context: Context) : Dialog(context) {
 
     private fun applySettingsTheme() = applySettingsTheme(UiTheme.isDark(context))
 
+    /** 车机昼夜属性变化（跟随系统模式）时，同步刷新已打开的设置弹窗 */
+    fun refreshThemeFromSystem() {
+        if (!isShowing) return
+        applySettingsTheme()
+        renderAppearance()
+    }
+
     private fun applySettingsTheme(dark: Boolean) {
         val p = UiTheme.settingsPalette(dark)
         val dp = context.resources.displayMetrics.density

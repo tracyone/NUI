@@ -2347,14 +2347,21 @@ class MainActivity : AppCompatActivity() {
             if (gear == "P") runOnUiThread { onGearParked() }
         }
 
+        // 车机昼夜属性监听：跟随系统模式不依赖可能不更新的 Configuration.uiMode
+        com.nui.launcher.car.CarNightMode.setListener(this) { _ ->
+            if (UiTheme.mode(this) == UiTheme.Mode.SYSTEM) refreshForThemeChange()
+        }
+
         // 车控后台：锁车自动关窗 + 档位/车门语音监听（车机服务未就绪时重试）
         Thread {
             var autoCloseOk = false
             var voiceOk = false
+            var nightOk = false
             repeat(10) {
                 if (!autoCloseOk) autoCloseOk = CarProps.startAutoCloseWatcher(applicationContext)
                 if (!voiceOk) voiceOk = com.nui.launcher.car.CarStateVoice.start(applicationContext)
-                if (autoCloseOk && voiceOk) return@Thread
+                if (!nightOk) nightOk = com.nui.launcher.car.CarNightMode.start(applicationContext)
+                if (autoCloseOk && voiceOk && nightOk) return@Thread
                 try { Thread.sleep(3000) } catch (_: InterruptedException) { return@Thread }
             }
         }.start()
@@ -3057,10 +3064,8 @@ class MainActivity : AppCompatActivity() {
         super.onConfigurationChanged(newConfig)
         val mode = UiTheme.mode(this)
         if (mode == UiTheme.Mode.SYSTEM) {
-            // resources 可能尚未同步，用 newConfig 判断深浅
-            applyTheme(UiTheme.isSystemDark(newConfig))
-            if (::wallpaper.isInitialized) wallpaper.applyForAppearance(UiTheme.isSystemDark(newConfig))
-            if (::musicHost.isInitialized) musicHost.refresh()
+            // CarNightMode 可用时直接跟车机昼夜属性；否则回退 Configuration
+            refreshForThemeChange()
         }
         // FOLLOW_MAP 模式下不响应系统深浅变化，只响应高德昼夜模式广播
     }
@@ -3098,6 +3103,7 @@ class MainActivity : AppCompatActivity() {
         cancelPendingAcOff()
         CarPlaySession.removeListener(carPlaySessionListener)
         com.nui.launcher.car.CarStateVoice.setGearChangeListener(this, null)
+        com.nui.launcher.car.CarNightMode.setListener(this, null)
         VoiceAssistBus.removeListener(voiceAssistListener)
         VoiceAssistBus.removeCommandListener(voiceCommandListener)
         unregisterReceiver(amapDayNightReceiver)
@@ -3194,6 +3200,7 @@ class MainActivity : AppCompatActivity() {
             bg.setBackgroundColor(if (UiTheme.isDark(this)) 0xFF1A1F26.toInt() else 0xFFF2F3F5.toInt())
         }
         navInfoHost?.applyTheme()
+        settingsDialog?.refreshThemeFromSystem()
         // 强制整个窗口重排+重绘：高德外观广播期间窗口未 relayout 时，
         // 仅改 View 属性（background/color）不会触发屏幕更新（此现象已复现）。
         binding.root.requestLayout()

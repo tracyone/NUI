@@ -15,6 +15,8 @@
     <uses-permission android:name="android.car.permission.CONTROL_CAR_CLIMATE" />
     <!-- 档位 GEAR_SELECTION(289408000) 读取权限；该 ROM 下为 normal，声明即授予 -->
     <uses-permission android:name="android.car.permission.CAR_POWERTRAIN" />
+    <!-- 夜间模式 NIGHT_MODE(287310855) 读取权限；该 ROM 下为 normal，声明即授予 -->
+    <uses-permission android:name="android.car.permission.CAR_EXTERIOR_ENVIRONMENT" />
     <!-- 油耗分析：读取油量/油箱容量/里程/续航（CAR_ENERGY 在车机 ROM 为 dangerous，首次打开页面时申请） -->
     <uses-permission android:name="android.car.permission.CAR_ENERGY" />
     <uses-permission android:name="android.car.permission.CAR_INFO" />

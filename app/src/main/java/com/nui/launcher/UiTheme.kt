@@ -298,7 +298,8 @@ object UiTheme {
     }
 
     /** 系统当前是否为深色模式 */
-    fun isSystemDark(ctx: Context): Boolean = isSystemDark(ctx.resources.configuration)
+    fun isSystemDark(ctx: Context): Boolean =
+        com.nui.launcher.car.CarNightMode.isNight() ?: isSystemDark(ctx.resources.configuration)
 
     /** 基于 Configuration 判断系统深浅（onConfigurationChanged 时 resources 可能未同步，用 newConfig 判断） */
     fun isSystemDark(config: Configuration): Boolean =
@@ -308,7 +309,7 @@ object UiTheme {
     fun isDark(ctx: Context, config: Configuration): Boolean = when (mode(ctx)) {
         Mode.DARK -> true
         Mode.LIGHT -> false
-        Mode.SYSTEM -> isSystemDark(config)
+        Mode.SYSTEM -> com.nui.launcher.car.CarNightMode.isNight() ?: isSystemDark(config)
         Mode.FOLLOW_MAP -> followMapDark(ctx, config)
     }
 
@@ -318,7 +319,7 @@ object UiTheme {
         return if (sp.contains(KEY_MAP_DARK)) {
             sp.getBoolean(KEY_MAP_DARK, false)
         } else {
-            isSystemDark(config)
+            com.nui.launcher.car.CarNightMode.isNight() ?: isSystemDark(config)
         }
     }
 
