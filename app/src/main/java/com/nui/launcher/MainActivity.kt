@@ -99,8 +99,16 @@ class MainActivity : AppCompatActivity() {
 
     /** 语音界面里读到的指令（导航到XX / 回家 / 打开XX），在无障碍服务线程回调，切到主线程执行 */
     private val voiceCommandListener = VoiceAssistBus.CommandListener { command ->
-        runOnUiThread { executeVoiceCommand(command) }
+        runOnUiThread {
+            // 权限申请等流程可能在 standard task 留下不可见的僵尸 MainActivity；
+            // VoiceAssistBus 会通知所有实例，僵尸先消费会导致候选界面/弹窗挂在不可见窗口上。
+            // 只允许最近一次真正处于前台的桌面实例处理语音指令。
+            if (primaryInstance === this) executeVoiceCommand(command)
+        }
     }
+
+    /** 当前桌面主实例（最近一次 onResume 的 MainActivity），用于过滤隐藏的僵尸实例 */
+    private fun isPrimaryInstance(): Boolean = primaryInstance === this
 
     /** 桌面天气动画每次展示时长（毫秒），展示结束后淡出隐藏 */
     private val weatherLayerShowMs = 20_000L
@@ -155,7 +163,8 @@ class MainActivity : AppCompatActivity() {
             runCatching {
                 com.nui.launcher.nav.AmapRangeAlert.onReceive(ctx, intent) {
                     if (::navHost.isInitialized) {
-                        navHost.naviKeyword("加油站")
+                        // 续航提醒来自高德前台，不弹 NUI 候选列表，直接取第一个加油站导航
+                        navHost.naviKeyword("加油站", showPicker = false)
                     } else {
                         com.nui.launcher.NuiToast.show(ctx, "导航尚未就绪，请稍后重试", android.widget.Toast.LENGTH_SHORT)
                     }
@@ -342,6 +351,10 @@ class MainActivity : AppCompatActivity() {
     private var pageBeforeLaunch = 0
 
     companion object {
+
+        /** 最近一次 onResume 的桌面实例；语音指令只由它处理，避免僵尸实例抢走弹窗 */
+        @Volatile
+        private var primaryInstance: MainActivity? = null
 
         /** 显式打开 NUI 桌面设置弹窗的 Intent extra（供语音指令兜底拉起） */
         const val EXTRA_OPEN_SETTINGS = "com.nui.launcher.extra.OPEN_SETTINGS"
@@ -2958,6 +2971,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         activityResumed = true
+        primaryInstance = this
         AutoReturn.onHostResumed()
         // 车机 ACC 熄火再上电不一定杀 NUI 进程：回桌面超过 5 分钟补采一次油量
         com.nui.launcher.fuel.FuelTracker.onLauncherResume(applicationContext)
@@ -2977,8 +2991,10 @@ class MainActivity : AppCompatActivity() {
         if (::mapHost.isInitialized) {
             mapHost.onResume()
             // 根据当前 page 决定悬浮地图显示状态（仅桌面显示浮窗）
-            // 语音助手还开着（例如指令已经执行、NUI 被拉回前台）时不要把浮窗又放回来
-            if (binding.viewPager.currentItem == 1 && !mapHost.isSuspendedForVoice()) {
+            // 语音助手还开着（例如指令已经执行、NUI 被拉回前台）或语音导航候选界面
+            // 正在显示时，不要把浮窗又放回来盖住界面。
+            val pickerShowing = ::navHost.isInitialized && navHost.isDestinationPickerActive()
+            if (binding.viewPager.currentItem == 1 && !mapHost.isSuspendedForVoice() && !pickerShowing) {
                 // 负一屏→桌面的平滑滚动刚开始（onResume 紧跟 onNewIntent）：不在此恢复浮窗，
                 // 交给 IDLE 后的统一落位；否则会用过渡坐标 showmap（浮窗漂到屏幕中部 + 卡顿）
                 if (!pendingDesktopFloatRestore) {
@@ -3011,9 +3027,10 @@ class MainActivity : AppCompatActivity() {
         }
         if (::musicHost.isInitialized) {
             musicHost.refresh()
-            // 悬浮歌词：负一屏(0)/桌面(1)显示，应用列表隐藏
+            // 悬浮歌词：负一屏(0)/桌面(1)显示，应用列表/语音导航候选界面期间隐藏
+            val pickerActive = ::navHost.isInitialized && navHost.isDestinationPickerActive()
             musicHost.setFloatAreaVisible(
-                binding.viewPager.currentItem == 0 || binding.viewPager.currentItem == 1
+                !pickerActive && (binding.viewPager.currentItem == 0 || binding.viewPager.currentItem == 1)
             )
             // 音乐浮窗：回前台后按当前 page 恢复（设置里改了开关也能在此生效）
             binding.root.postDelayed({ syncMusicFloat() }, 300)
@@ -3098,6 +3115,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        if (primaryInstance === this) primaryInstance = null
         stopCarPlayPlaceholderWatch()
         carPlayLinkExecutor.shutdownNow()
         cancelPendingAcOff()
@@ -3692,6 +3710,7 @@ class MainActivity : AppCompatActivity() {
     /** 语音助手状态变化：唤醒即收起悬浮地图，结束后恢复 */
     private fun onVoiceAssistChanged(active: Boolean) {
         if (!VoiceAssist.enabled(this)) return
+        if (!isPrimaryInstance()) return
         if (VoiceAssistBus.active != active) return
         if (active) {
             if (::mapHost.isInitialized && mapHost.suspendForVoiceAssist()) {
@@ -3709,6 +3728,11 @@ class MainActivity : AppCompatActivity() {
             binding.viewPager.currentItem == 1
         if (!desktopVisible) {
             // 语音结束后没回到桌面：只清状态，浮窗交给下次 onResume / 切回 page0 恢复
+            mapHost.restoreAfterVoiceAssist(allowShow = false)
+            return
+        }
+        // 语音导航候选界面正在显示：浮窗不能盖在候选界面上面，等选完/取消后再恢复
+        if (::navHost.isInitialized && navHost.isDestinationPickerActive()) {
             mapHost.restoreAfterVoiceAssist(allowShow = false)
             return
         }
@@ -3859,7 +3883,8 @@ class MainActivity : AppCompatActivity() {
         if (!::musicHost.isInitialized) return
         val onDesktop = binding.viewPager.currentItem == 1
         val panelVisible = desktopRightPanel?.visibility == View.VISIBLE
-        val want = onDesktop && panelVisible
+        val pickerShowing = ::navHost.isInitialized && navHost.isDestinationPickerActive()
+        val want = onDesktop && panelVisible && !pickerShowing
         // 翻页动画中右侧面板还在移动，这时取到的是过渡坐标（实测出现过
         // Rect(556,4-804,716) 这类屏幕中部的值）。此时重发 showmap 会让
         // 音乐浮窗瞬移到中间再跳回来 —— 这正是"切换时位置跳变"的成因。
@@ -3996,8 +4021,21 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupNav() {        navHost = NavHost(this, desktopBtnNavHome!!, desktopBtnNavCompany!!)
-        navHost.onHideFloat = { mapHost.closeFloat(); if (::musicHost.isInitialized) musicHost.setMusicFloatVisible(false) }
-        navHost.onShowFloat = { if (binding.viewPager.currentItem == 1) { mapHost.showFloat(); syncMusicFloat() } }
+        navHost.onHideFloat = {
+            mapHost.closeFloat()
+            if (::musicHost.isInitialized) {
+                musicHost.setMusicFloatVisible(false)
+                // 悬浮歌词是独立的 APPLICATION_OVERLAY 窗口，会压在对话框之上，一并收起
+                musicHost.setFloatAreaVisible(false)
+            }
+        }
+        navHost.onShowFloat = {
+            if (binding.viewPager.currentItem == 1) {
+                if (::musicHost.isInitialized) musicHost.setFloatAreaVisible(true)
+                mapHost.showFloat()
+                syncMusicFloat()
+            }
+        }
         navHost.start()
         // 导航信息显示：导航中右上角按钮区切换为导航卡（转向/距离/时间/道路/速度）
         navInfoHost = com.nui.launcher.nav.NavInfoHost(

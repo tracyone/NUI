@@ -366,13 +366,14 @@ class MapHost(
         val defaultSrc = sources.firstOrNull { it.type == MapSource.Type.EXTERNAL_FLOAT }
             ?: sources.firstOrNull()
         val savedId = prefs.getString(KEY_SOURCE, null)
-        val src = if (savedId != null) {
-            sources.firstOrNull { it.id == savedId } ?: defaultSrc
-        } else {
-            defaultSrc
-        }
+        val savedSrc = savedId?.let { id -> sources.firstOrNull { it.id == id } }
+        val src = savedSrc ?: defaultSrc
         src?.let {
-            prefs.edit { putString(KEY_SOURCE, it.id) }
+            // 绑定的应用暂时不可用（例如被禁用/升级中）时只做会话内回退，
+            // 不要用内置地图覆盖已保存的绑定，否则应用恢复后用户会莫名变成内置地图。
+            if (savedId == null || savedSrc != null) {
+                prefs.edit { putString(KEY_SOURCE, it.id) }
+            }
             render(it)
             // 抑制前 current 可能还没准备好；渲染后补发一次 close，关掉可能残留的外部地图浮窗
             if (suppressed) closeFloat()

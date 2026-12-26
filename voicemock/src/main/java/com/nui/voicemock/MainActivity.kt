@@ -8,8 +8,10 @@ import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
 import android.view.View
+import android.view.inputmethod.EditorInfo
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.EditText
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -26,6 +28,7 @@ class MainActivity : Activity() {
 
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var tvText: TextView
+    private lateinit var etInput: EditText
     private var typing: Runnable? = null
 
     private val scenarios = listOf(
@@ -70,6 +73,48 @@ class MainActivity : Activity() {
         }
         root.addView(tvText)
 
+        // 手动输入：自己编写一句话后点“发送”或键盘发送键
+        val inputRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(12), 0, dp(8))
+        }
+        etInput = EditText(this).apply {
+            hint = "输入要模拟的语音内容"
+            setHintTextColor(Color.parseColor("#7F8C99"))
+            setTextColor(Color.WHITE)
+            textSize = 18f
+            isSingleLine = true
+            imeOptions = EditorInfo.IME_ACTION_SEND
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_SEND) {
+                    sendInput()
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+        inputRow.addView(etInput, LinearLayout.LayoutParams(
+            0,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            1f,
+        ))
+        inputRow.addView(Button(this).apply {
+            text = "发送"
+            textSize = 15f
+            isAllCaps = false
+            setOnClickListener { sendInput() }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                dp(44),
+            ).apply { marginStart = dp(8) }
+        })
+        root.addView(inputRow, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ))
+
         // 底部场景按钮
         val scroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
@@ -107,13 +152,19 @@ class MainActivity : Activity() {
 
         setContentView(root)
 
-        // 打开后 800ms 自动"说"第一句，方便直接看效果；也可以通过 --es text "…" 指定要模拟的话
+        // 默认打开后保持空白，不再自动"说"第一句；仍支持 --es text "…" 供自动化测试直接触发
         val preset = intent?.getStringExtra("text")
-        if (preset != null) {
+        if (!preset.isNullOrBlank()) {
             handler.postDelayed({ play(preset) }, 300L)
-        } else {
-            handler.postDelayed({ play(scenarios.first()) }, 800L)
         }
+    }
+
+    /** 发送编辑框里手动输入的文字 */
+    private fun sendInput() {
+        val text = etInput.text?.toString()?.trim().orEmpty()
+        if (text.isEmpty()) return
+        etInput.setText("")
+        play(text)
     }
 
     override fun onNewIntent(intent: android.content.Intent?) {

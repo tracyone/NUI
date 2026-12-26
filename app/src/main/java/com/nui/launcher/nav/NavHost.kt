@@ -19,6 +19,7 @@ import android.widget.Toast
 import androidx.core.content.edit
 import com.nui.launcher.R
 import com.nui.launcher.voice.NuiTts
+import com.nui.launcher.voice.VoiceAssistBus
 
 /**
  * 右侧导航按钮：回家 / 公司。
@@ -67,6 +68,20 @@ class NavHost(
     private lateinit var homeBtn: NavBtn
     private lateinit var companyBtn: NavBtn
 
+    // 语音导航候选列表：搜索结果在弹窗未显示前先缓存在这里
+    private var pickerDialog: DestinationPickerDialog? = null
+    private var pickerGeneration = 0
+    private var pickerCompleted = false
+    private var pickerFavorites: List<NavPoi> = emptyList()
+    private var pickerGlobal: List<NavPoi> = emptyList()
+    private var pickerFavoritesSet = false
+    private var pickerGlobalSet = false
+    private var pickerSearchDone = false
+    private var pickerHasAny = false
+    /** 已识别导航关键字、候选界面尚未显示（等语音退出/等高德浮窗关闭）期间也保持浮窗隐藏 */
+    private var pickerPending = false
+    private var pickerShowScheduled = false
+
     /** 语音「导航到XX」：10023 搜索 → 10007 路线规划（带倒计时，结束后自动导航） */
     private val amapKeywordNav by lazy {
         AmapKeywordNav(
@@ -105,8 +120,16 @@ class NavHost(
     /** 页面销毁时注销广播：MainActivity 实例可能被回收重建，漏注销会让一个广播被处理多次
      *  （实测症状：一次语音导航触发两遍导航广播、两遍"退回结果列表"）。 */
     fun stop() {
+        closeDestinationPicker(cancelSearch = true, restoreFloat = false)
         amapKeywordNav.stop()
     }
+
+    /** 候选地点界面是否正在显示（MainActivity 用来避免把悬浮地图又恢复到弹窗上面） */
+    fun isDestinationPickerShowing(): Boolean = pickerDialog?.isShowing == true
+
+    /** 候选流程是否处于占用状态（从识别关键字、等待显示到弹窗显示/关闭为止） */
+    fun isDestinationPickerActive(): Boolean =
+        pickerPending || pickerShowScheduled || pickerDialog?.isShowing == true
 
     /** 一键回家（按钮/方向盘共用）：有坐标走坐标导航，无坐标走 naviSpecial */
     fun naviHome() {
@@ -131,10 +154,13 @@ class NavHost(
     /**
      * 关键词导航（语音指令「导航到XX」使用）。
      *
-     * 高德：10023 关键字搜索拿坐标 → 10007 进路线规划页（带倒计时，结束后自动开始导航），
-     * 确认进入导航态后自动回桌面 page0；搜索无结果/无响应才退回结果列表页。
+     * 高德：同时搜索收藏夹（11002）和全局地点（10023 → 10042），退出语音界面回到 NUI 后
+     * 弹出候选列表（收藏夹优先、全局在后），默认选中第一项，5 秒不动自动导航；
+     * 方向盘 274/275 可上下选择，也可滑动/点击。
+     *
+     * @param showPicker false 时走旧行为：直接取第一个结果发起导航（续航提醒使用）。
      */
-    fun naviKeyword(keyword: String) {
+    fun naviKeyword(keyword: String, showPicker: Boolean = true) {
         val kw = keyword.trim()
         if (kw.isEmpty()) return
         val app = preferredApp()
@@ -154,10 +180,143 @@ class NavHost(
             }
             return
         }
-        // 高德：10023 关键字搜索拿坐标 → 10007 进路线规划页（带倒计时，见 AmapKeywordNav）
         NuiTts(context).speak("正在为您搜索$kw")
         NuiToast.show(context, "正在识别目的地…", Toast.LENGTH_SHORT)
-        amapKeywordNav.navigate(kw)
+        if (showPicker) startKeywordPicker(kw) else startDirectKeywordNavigation(kw)
+    }
+
+    /** 搜索结果弹候选列表：先缓存，等语音助手退出、回到 NUI 后再显示。 */
+    private fun startKeywordPicker(kw: String) {
+        closeDestinationPicker(cancelSearch = true, restoreFloat = false)
+        pickerGeneration++
+        val gen = pickerGeneration
+        pickerPending = true
+        pickerCompleted = false
+        pickerFavorites = emptyList()
+        pickerGlobal = emptyList()
+        pickerFavoritesSet = false
+        pickerGlobalSet = false
+        pickerSearchDone = false
+        pickerHasAny = false
+
+        // 先收起当前绑定的外部地图浮窗（如高德），避免它压在稍后出现的候选界面之上
+        onHideFloat?.invoke()
+        amapKeywordNav.search(kw, object : AmapKeywordNav.SearchListener {
+            override fun onFavorites(items: List<NavPoi>) {
+                if (gen != pickerGeneration || pickerCompleted) return
+                pickerFavorites = items
+                pickerFavoritesSet = true
+                pickerDialog?.updateFavorites(items)
+            }
+
+            override fun onGlobal(items: List<NavPoi>) {
+                if (gen != pickerGeneration || pickerCompleted) return
+                pickerGlobal = items
+                pickerGlobalSet = true
+                pickerDialog?.updateGlobal(items)
+            }
+
+            override fun onComplete(hasAny: Boolean) {
+                if (gen != pickerGeneration || pickerCompleted) return
+                pickerSearchDone = true
+                pickerHasAny = hasAny
+                if (!hasAny) {
+                    NuiToast.show(context, "未找到「$kw」相关地点", Toast.LENGTH_LONG)
+                }
+                pickerDialog?.finishSearch(hasAny)
+            }
+        })
+        tryShowDestinationPicker(gen, kw, 0L)
+    }
+
+    private fun tryShowDestinationPicker(gen: Int, kw: String, waitedMs: Long) {
+        if (gen != pickerGeneration || pickerCompleted || pickerShowScheduled || pickerDialog?.isShowing == true) return
+        // 等语音助手窗口真正退出再弹，避免被语音界面盖住；最多等 6 秒
+        if (VoiceAssistBus.active && waitedMs < 6000L) {
+            handler.postDelayed({ tryShowDestinationPicker(gen, kw, waitedMs + 100L) }, 100L)
+            return
+        }
+        showDestinationPicker(gen, kw)
+    }
+
+    private fun showDestinationPicker(gen: Int, kw: String) {
+        if (gen != pickerGeneration || pickerCompleted) return
+        onHideFloat?.invoke()
+        pickerShowScheduled = true
+        // 外部地图浮窗（高德）的关闭是跨进程广播，先隐藏再等一小会儿让浮窗真正退出，
+        // 然后才显示候选界面，避免弹窗被更高层级的悬浮窗盖住。
+        handler.postDelayed({
+            pickerShowScheduled = false
+            if (gen != pickerGeneration || pickerCompleted) return@postDelayed
+            lateinit var dlg: DestinationPickerDialog
+            dlg = DestinationPickerDialog(
+                context = context,
+                keyword = kw,
+                onPick = { poi -> onPickerPicked(gen, poi) },
+                onCancel = { onPickerCancelled(gen) },
+            )
+            pickerDialog = dlg
+            dlg.show()
+            if (pickerFavoritesSet) dlg.updateFavorites(pickerFavorites)
+            if (pickerGlobalSet) dlg.updateGlobal(pickerGlobal)
+            if (pickerSearchDone) dlg.finishSearch(pickerHasAny)
+            Log.i(TAG, "显示目的地候选界面: keyword=$kw fav=${pickerFavorites.size} global=${pickerGlobal.size} done=$pickerSearchDone")
+        }, PICKER_HIDE_FLOAT_SETTLE_MS)
+    }
+
+    private fun onPickerPicked(gen: Int, poi: NavPoi) {
+        if (gen != pickerGeneration || pickerCompleted) return
+        pickerCompleted = true
+        pickerGeneration++
+        pickerPending = false
+        pickerShowScheduled = false
+        pickerDialog = null
+        Log.i(TAG, "候选列表选中: ${poi.name} source=${poi.source} distance=${poi.distanceMeters} address=${poi.address}")
+        NuiToast.show(context, "正在导航至${poi.name}", Toast.LENGTH_SHORT)
+        // 导航结束后由 onNavigating 的 returnToNui 恢复浮窗，这里保持浮窗隐藏
+        amapKeywordNav.navigateTo(poi)
+    }
+
+    private fun onPickerCancelled(gen: Int) {
+        if (gen != pickerGeneration || pickerCompleted) return
+        closeDestinationPicker(cancelSearch = true, restoreFloat = true)
+    }
+
+    private fun closeDestinationPicker(cancelSearch: Boolean, restoreFloat: Boolean) {
+        pickerGeneration++
+        pickerCompleted = true
+        pickerPending = false
+        pickerShowScheduled = false
+        val dlg = pickerDialog
+        pickerDialog = null
+        if (dlg != null) runCatching { dlg.dismiss() }
+        if (cancelSearch) amapKeywordNav.cancelSearch()
+        if (restoreFloat) onShowFloat?.invoke()
+    }
+
+    /** 旧行为：不弹候选界面，直接取第一个结果导航（续航不足提醒等场景）。 */
+    private fun startDirectKeywordNavigation(kw: String) {
+        var favorites: List<NavPoi> = emptyList()
+        var global: List<NavPoi> = emptyList()
+        amapKeywordNav.search(kw, object : AmapKeywordNav.SearchListener {
+            override fun onFavorites(items: List<NavPoi>) {
+                favorites = items
+            }
+
+            override fun onGlobal(items: List<NavPoi>) {
+                global = items
+            }
+
+            override fun onComplete(hasAny: Boolean) {
+                val first = favorites.firstOrNull() ?: global.firstOrNull()
+                if (first != null) {
+                    NuiToast.show(context, "正在导航至${first.name}", Toast.LENGTH_SHORT)
+                    amapKeywordNav.navigateTo(first)
+                } else {
+                    NuiToast.show(context, "未找到「$kw」相关地点", Toast.LENGTH_LONG)
+                }
+            }
+        })
     }
 
 
@@ -475,6 +634,8 @@ class NavHost(
     private data class NavTarget(val label: String, val lat: Double, val lon: Double)
 
     companion object {
+        private const val PICKER_HIDE_FLOAT_SETTLE_MS = 180L
+
         /** 返回 NUI 时强制切到桌面页（负一屏发起导航后返回必须落在桌面页） */
         const val EXTRA_BACK_DESKTOP = "nui_back_desktop"
 

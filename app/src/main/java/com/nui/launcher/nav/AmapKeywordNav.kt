@@ -10,42 +10,36 @@ import com.nui.launcher.voice.VoiceAssistBus
 import org.json.JSONArray
 
 /**
- * 语音「导航到XX」→ 高德进入路线规划（带倒计时，结束后自动开始导航）。
+ * 语音「导航到XX」的高德广播链路。
  *
- * 走 AmapAuto 标准广播协议（docs/AmapAuto标准广播协议_20180813.pdf）：
+ * 流程：
+ * 1. 同时发 `KEY_TYPE=11002` 查收藏夹、`KEY_TYPE=10023` 全局关键字搜索；
+ *    - 收藏夹回 `11002`，`EXTRA_FAVORITE_DATA` 是 JSON 数组（最多 20 条，不含家/公司）；
+ *    - 全局回 `10042`，`EXTRA_RESULT` 是 POI 数组 JSON。
+ * 2. 搜索结果交给上层弹出候选列表（收藏夹优先、全局在后），由用户选择或 5 秒无操作自动选择。
+ * 3. 选定后 `navigateTo(poi)`：把高德带到前台 → 预热 3s → 发 `KEY_TYPE=10007`
+ *    进入路线规划（倒计时结束自动导航）→ 等 `10019 STATE=8` 或兜底超时后回调回桌面。
  *
- * 1. `KEY_TYPE=10023` 关键字搜索（EXTRA_SEARCHTYPE=0 / EXTRA_KEYWORD / EXTRA_DEV=0）
- *    → 高德回 `KEY_TYPE=10042`，EXTRA_RESULT 是 POI 数组 JSON
- *    （poiid/name/address/latitude/longitude/entry_latitude/entry_longitude/distance…）。
- * 2. 取第一个有效坐标，把高德界面带到前台（10007 要求高德在前台），预热 3s 后
- *    发 `KEY_TYPE=10007` 坐标导航（EXTRA_DNAME/EXTRA_DLAT/EXTRA_DLON/ENTRY_LAT/
- *    ENTRY_LON/EXTRA_DEV/EXTRA_M/SOURCE_APP）。
- * 3. 用 `12404` 查询 + `10019` 回包确认真的进了导航态，然后回桌面 page0。
- *
- * 不用 `KEY_TYPE=10038`：那是"绕过路线规划直接进导航"，用户看不到倒计时，也没有
- * 取消的机会。10007 才是高德自己的路线规划页（倒计时结束后自动开始导航）。
- * 也**不重发 10007**：每次发送都会重置倒计时，重发会让用户等不完。
- * 倒计时长度随高德版本/路线不同（协议文档记 5s，模拟器实测 9s）。
- *
- * 不用 `androidauto://voiceOper?operType=7`：外部调用时高德只画出一块空白语音面板
- * （标题 + 一句路况播报），既没有 POI 卡片也没有导航按钮。
- *
- * 冷启动注意：高德没在跑时第一条 10023 只是把进程唤起来（logcat 能看到
- * `Start proc ... for broadcast`），接收器还没注册，重发全被丢弃。所以超时后
- * **只启动一次界面**，再用 12404 探活，等高德回 10019（接收器就绪）并再等一拍
- * （地图/搜索模块初始化），然后重发搜索。早前"每次超时都 startActivity"会让
- * 高德启动页反复闪，最后还叠出一堆结果页。
+ * 冷启动：高德没在跑时第一条广播只把进程唤起来，接收器还没注册，重发会被丢弃。
+ * 超时后用 `12404` 探活，等高德回任意 `10019`（接收器就绪）再等一拍补发，仍不启动高德界面。
  */
 class AmapKeywordNav(
     private val context: Context,
     private val handler: android.os.Handler,
-    /** 导航真的起来了（收到 STATE=8）：回调里播报 + 回桌面 page0 */
+    /** 导航真的起来了（收到 STATE=8 或倒计时兜底结束）：回调播报 + 回桌面 page0 */
     private val onNavigating: (name: String) -> Unit,
-    /** 这次语音导航失败（搜不到 / 迟迟进不了导航态）：只提示，不再自动弹结果列表 */
+    /** 搜索/直达导航失败（搜不到 / 迟迟进不了导航态） */
     private val onFailed: (keyword: String) -> Unit,
     /** 把高德界面带到前台（10007 需要高德在前台才会进路线规划页） */
     private val launchMapUi: () -> Unit,
 ) {
+    interface SearchListener {
+        fun onFavorites(items: List<NavPoi>)
+        fun onGlobal(items: List<NavPoi>)
+        /** 本次搜索结束（两边都返回或超时）；hasAny 表示至少有一个候选地点。 */
+        fun onComplete(hasAny: Boolean)
+    }
+
     companion object {
         private const val TAG = "NuiAmapKeyword"
         private const val ACTION_RECV = "AUTONAVI_STANDARD_BROADCAST_RECV"
@@ -56,53 +50,51 @@ class AmapKeywordNav(
 
         private const val KEY_TYPE_SEARCH = 10023
         private const val KEY_TYPE_SEARCH_RESULT = 10042
-        /** 坐标导航：进入路线规划 + 5 秒倒计时自动开始导航（真机已验证） */
+        private const val KEY_TYPE_FAVORITE = 11002
         private const val KEY_TYPE_NAVI_PLAN = 10007
         private const val KEY_TYPE_STATE = 10019
         private const val KEY_TYPE_QUERY_STATE = 12404
         private const val STATE_NAVIGATING = 8
 
-        /** 进程级唯一 receiver 与处理回调（见 start() 注释） */
+        /** 进程级唯一 receiver 与处理回调 */
         private var globalReceiver: BroadcastReceiver? = null
         private var activeHandler: ((Intent) -> Unit)? = null
 
-        /** 单次搜索等待结果的时间 */
         private const val SEARCH_TIMEOUT_MS = 2500L
-        /** 搜索最多发几次（含启动界面后的补发） */
         private const val SEARCH_MAX_ATTEMPTS = 5
-        /** 探活间隔 / 次数（12404 → 10019） */
         private const val PROBE_INTERVAL_MS = 1500L
         private const val PROBE_MAX_ATTEMPTS = 6
-        /** 收到 10019 后再等这么久才发 10023（等地图/搜索模块初始化） */
         private const val READY_SETTLE_MS = 2500L
-        /** 收到搜索结果后延时处理：高德刚被拉起时还接不住导航指令 */
-        private const val NAVI_DELAY_MS = 900L
-        /** 把高德带到前台后等界面就绪再发 10007（广播要求高德在前台） */
+        private const val NAVI_DELAY_MS = 300L
         private const val NAVI_PREPARE_MS = 3000L
-        /** 10007 发出后等 STATE=8 的兜底窗口：倒计时（5~10s）+ 算路/起步余量 */
         private const val NAVI_FALLBACK_MS = 12000L
+        /** 全局结果已到但收藏夹还没回：再等这么久，仍没有就按无收藏匹配处理 */
+        private const val FAVORITE_GRACE_MS = 1000L
     }
 
-    private var pendingKeyword: String? = null
+    private var registeredHandler: ((Intent) -> Unit)? = null
+
+    // 搜索会话
+    private var searchId = 0
+    private var searchKeyword: String? = null
+    private var searchListener: SearchListener? = null
     private var searchAttempt = 0
-    /** 是否已经做过一次 12404 探活 */
+    private var attemptToken = 0
     private var probedOnce = false
-    /** 正在等高德就绪（靠 12404 → 10019 判断接收器活过来） */
     private var awaitReady = false
+    private var favoritesResult: List<NavPoi>? = null
+    private var globalResult: List<NavPoi>? = null
+    private var searchCompleted = false
 
+    // 导航
+    private var naviToken = 0
+    private var pendingTarget: NavPoi? = null
     private var naviConfirmed = false
-    private var pendingTarget: Triple<String, Double, Double>? = null
 
-    /**
-     * 广播只注册一份（进程级）。
-     *
-     * MainActivity 可能被重建出多个实例，每个实例都会建一个 NavHost；各自
-     * registerReceiver 会让同一个 10042/10019 被处理多遍（实测：一次语音导航
-     * 发两遍导航广播、两遍"退回结果列表"）。所以用静态 receiver + 静态 activeHandler，
-     * 谁最后 start 就由谁处理。
-     */
     fun start() {
-        activeHandler = { i -> handleIntent(i) }
+        val h: (Intent) -> Unit = { i -> handleIntent(i) }
+        registeredHandler = h
+        activeHandler = h
         if (globalReceiver != null) return
         val r = object : BroadcastReceiver() {
             override fun onReceive(c: Context?, intent: Intent?) {
@@ -115,64 +107,62 @@ class AmapKeywordNav(
             context.applicationContext.registerReceiver(
                 r, IntentFilter(ACTION_SEND), Context.RECEIVER_EXPORTED
             )
-        }.onFailure { Log.w(TAG, "注册搜索结果广播失败: ${it.message}") }
+        }.onFailure { Log.w(TAG, "注册高德广播失败: ${it.message}") }
     }
 
     fun stop() {
-        // 不注销全局 receiver（保持进程级单份），只把自己从处理链上摘掉
-        if (activeHandler != null) activeHandler = null
-        pendingKeyword = null
-        pendingTarget = null
+        if (activeHandler != null && activeHandler === registeredHandler) activeHandler = null
+        registeredHandler = null
+        cancelSearch()
+        cancelPendingNavigation()
     }
 
-    private fun handleIntent(i: Intent) {
-        when (i.getIntExtra("KEY_TYPE", -1)) {
-            KEY_TYPE_SEARCH_RESULT -> handleSearchResult(i)
+    // ---------------- 搜索会话 ----------------
 
-            KEY_TYPE_STATE -> {
-                // 高德接收器活着了：把等待中的搜索补发出去
-                if (awaitReady) {
-                    awaitReady = false
-                    val kw = pendingKeyword
-                    if (kw != null) {
-                        Log.i(TAG, "高德已就绪，${READY_SETTLE_MS}ms 后补发搜索: $kw")
-                        handler.postDelayed({
-                            if (pendingKeyword == kw) sendSearchOnce(kw)
-                        }, READY_SETTLE_MS)
-                    }
-                }
-                // 导航态确认
-                val t = pendingTarget ?: return
-                if (i.getIntExtra("EXTRA_STATE", -1) != STATE_NAVIGATING) return
-                if (naviConfirmed) return
-                naviConfirmed = true
-                pendingTarget = null      // 只认第一次，避免重复回桌面
-                Log.i(TAG, "已进入导航态(STATE=8)，确认导航成功")
-                onNavigating(t.first)
-            }
-        }
-    }
-
-    /** 语音「导航到XX」入口：搜索后进路线规划页（带倒计时） */
-    fun navigate(keyword: String) {
+    /** 语音关键词搜索入口：收藏夹 + 全局并行查询，回调给上层弹候选列表。 */
+    fun search(keyword: String, listener: SearchListener) {
         val kw = keyword.trim()
         if (kw.isEmpty()) return
         start()
-        pendingKeyword = kw
+        cancelSearchInternal()
+        val id = ++searchId
+        searchKeyword = kw
+        searchListener = listener
         searchAttempt = 0
+        attemptToken = 0
         probedOnce = false
         awaitReady = false
-        sendSearchOnce(kw)
+        favoritesResult = null
+        globalResult = null
+        searchCompleted = false
+        sendSearchOnce(id, kw)
     }
 
-    // ---------- 搜索 ----------
+    fun cancelSearch() {
+        cancelSearchInternal()
+    }
 
-    private fun sendSearchOnce(kw: String) {
-        if (pendingKeyword != kw) return
+    private fun cancelSearchInternal() {
+        searchId++
+        searchKeyword = null
+        searchListener = null
+        searchAttempt = 0
+        attemptToken++
+        probedOnce = false
+        awaitReady = false
+        favoritesResult = null
+        globalResult = null
+        searchCompleted = false
+    }
+
+    private fun sendSearchOnce(id: Int, kw: String) {
+        if (id != searchId || searchCompleted || searchKeyword != kw) return
         searchAttempt++
+        val token = ++attemptToken
         Log.i(TAG, "关键字搜索(10023) 第${searchAttempt}次: $kw")
         sendSearch(kw)
-        handler.postDelayed({ onSearchTimeout(kw) }, SEARCH_TIMEOUT_MS)
+        sendFavoriteQueryIfNeeded()
+        handler.postDelayed({ onSearchTimeout(id, kw, token) }, SEARCH_TIMEOUT_MS)
     }
 
     private fun sendSearch(kw: String) {
@@ -183,7 +173,7 @@ class AmapKeywordNav(
             putExtra("EXTRA_SEARCHTYPE", 0)
             putExtra("EXTRA_KEYWORD", kw)
             putExtra("EXTRA_DEV", 0)
-            putExtra("EXTRA_MAXCOUNT", 5)
+            putExtra("EXTRA_MAXCOUNT", 10)
             putExtra("SOURCE_APP", "NUI")
             addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
         }
@@ -191,21 +181,30 @@ class AmapKeywordNav(
             .onFailure { Log.w(TAG, "发送搜索广播失败: ${it.message}") }
     }
 
-    /**
-     * 搜索超时。**不启动高德界面**（前提：高德已经在跑）。
-     *
-     * 第一次超时先用 12404 探活：广播本身会把高德的进程/接收器唤醒，收到任意
-     * 10019 后等地图模块初始化再补发搜索；探活窗口内还是没动静就继续按普通重发
-     * 走，次数用完就只提示失败。
-     */
-    private fun onSearchTimeout(kw: String) {
-        if (pendingKeyword != kw) return
+    private fun sendFavoriteQueryIfNeeded() {
+        if (searchCompleted || favoritesResult != null) return
+        val i = Intent(ACTION_RECV).apply {
+            component = ComponentName(APP_AMAP, AMAP_AUTO_RECEIVER)
+            setPackage(APP_AMAP)
+            putExtra("KEY_TYPE", KEY_TYPE_FAVORITE)
+            addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
+        }
+        runCatching { context.sendBroadcast(i) }
+            .onFailure { Log.w(TAG, "发送收藏夹查询失败: ${it.message}") }
+    }
+
+    private fun onSearchTimeout(id: Int, kw: String, token: Int) {
+        if (id != searchId || searchCompleted || searchKeyword != kw) return
+        if (token != attemptToken) return
+        if (globalResult != null) return
 
         if (searchAttempt >= SEARCH_MAX_ATTEMPTS) {
-            pendingKeyword = null
-            awaitReady = false
-            Log.w(TAG, "关键字搜索${SEARCH_MAX_ATTEMPTS}次均无响应，放弃: $kw")
-            onFailed(kw)
+            Log.w(TAG, "关键字搜索${SEARCH_MAX_ATTEMPTS}次均无响应，结束: $kw")
+            if (favoritesResult == null) {
+                favoritesResult = emptyList()
+                searchListener?.onFavorites(emptyList())
+            }
+            finishSearch(id, favoritesResult?.isNotEmpty() == true)
             return
         }
 
@@ -213,9 +212,9 @@ class AmapKeywordNav(
             probedOnce = true
             awaitReady = true
             Log.w(TAG, "搜索无响应，探活等待高德就绪（不拉起界面）: $kw")
-            probeUntilReady(kw, PROBE_MAX_ATTEMPTS)
+            probeUntilReady(id, kw, PROBE_MAX_ATTEMPTS)
             handler.postDelayed(
-                { onSearchTimeout(kw) },
+                { onSearchTimeout(id, kw, token) },
                 PROBE_INTERVAL_MS * PROBE_MAX_ATTEMPTS + READY_SETTLE_MS
             )
             return
@@ -223,14 +222,13 @@ class AmapKeywordNav(
 
         awaitReady = false
         Log.w(TAG, "搜索无响应，重发(不拉起界面): $kw")
-        sendSearchOnce(kw)
+        sendSearchOnce(id, kw)
     }
 
-    /** 每隔 1.5s 发一次 12404 探活：高德回任意 10019 就认为接收器就绪 */
-    private fun probeUntilReady(kw: String, remain: Int) {
-        if (remain <= 0 || pendingKeyword != kw || !awaitReady) return
+    private fun probeUntilReady(id: Int, kw: String, remain: Int) {
+        if (remain <= 0 || id != searchId || searchCompleted || searchKeyword != kw || !awaitReady) return
         sendQueryState()
-        handler.postDelayed({ probeUntilReady(kw, remain - 1) }, PROBE_INTERVAL_MS)
+        handler.postDelayed({ probeUntilReady(id, kw, remain - 1) }, PROBE_INTERVAL_MS)
     }
 
     private fun sendQueryState() {
@@ -245,30 +243,99 @@ class AmapKeywordNav(
         runCatching { context.sendBroadcast(q) }
     }
 
+    private fun handleIntent(i: Intent) {
+        when (i.getIntExtra("KEY_TYPE", -1)) {
+            KEY_TYPE_SEARCH_RESULT -> handleSearchResult(i)
+            KEY_TYPE_FAVORITE -> handleFavoriteResult(i)
+            KEY_TYPE_STATE -> handleState(i)
+        }
+    }
+
+    private fun handleState(i: Intent) {
+        // 高德接收器活着了：把等待中的搜索补发出去
+        if (awaitReady) {
+            awaitReady = false
+            val id = searchId
+            val kw = searchKeyword
+            if (kw != null && !searchCompleted && globalResult == null) {
+                Log.i(TAG, "高德已就绪，${READY_SETTLE_MS}ms 后补发搜索: $kw")
+                handler.postDelayed({
+                    if (id == searchId && searchKeyword == kw && !searchCompleted && globalResult == null) {
+                        sendSearchOnce(id, kw)
+                    }
+                }, READY_SETTLE_MS)
+            }
+        }
+        // 导航态确认
+        val t = pendingTarget ?: return
+        if (i.getIntExtra("EXTRA_STATE", -1) != STATE_NAVIGATING) return
+        if (naviConfirmed) return
+        naviConfirmed = true
+        pendingTarget = null
+        Log.i(TAG, "已进入导航态(STATE=8)，确认导航成功: ${t.name}")
+        onNavigating(t.name)
+    }
+
     private fun handleSearchResult(i: Intent) {
-        val kw = pendingKeyword ?: return
+        val id = searchId
+        val kw = searchKeyword ?: return
+        if (searchCompleted || globalResult != null) return
         val json = i.getStringExtra("EXTRA_RESULT")
         val code = i.getIntExtra("EARCH_RESULT_CODE", i.getIntExtra("EXTRA_RESULT_CODE", 0))
         Log.i(TAG, "搜索结果(10042) code=$code len=${json?.length ?: 0}")
-        val target = parseFirstPoi(json)
-        if (target == null) {
-            pendingKeyword = null
-            Log.w(TAG, "搜索结果为空，放弃: $kw")
-            onFailed(kw)
-            return
+        val list = parsePoiArray(json, PoiSource.GLOBAL, null)
+        globalResult = list
+        attemptToken++ // 失效本次搜索超时回调
+        searchListener?.onGlobal(list)
+        if (favoritesResult != null) {
+            finishSearch(id, list.isNotEmpty() || favoritesResult?.isNotEmpty() == true)
+        } else {
+            // 再给收藏夹一次机会；超时仍没有就按收藏夹无匹配处理
+            sendFavoriteQueryIfNeeded()
+            handler.postDelayed({ onFavoriteGraceTimeout(id) }, FAVORITE_GRACE_MS)
         }
-        pendingKeyword = null
-        Log.i(TAG, "命中POI: ${target.first} ${target.second},${target.third}")
-        pendingTarget = target
-        naviConfirmed = false
-        handler.postDelayed({ attemptPlannedNavi() }, NAVI_DELAY_MS)
     }
 
-    /** 解析 10042 的 EXTRA_RESULT，取第一个坐标有效的 POI（名称、纬度、经度） */
-    private fun parseFirstPoi(json: String?): Triple<String, Double, Double>? {
-        if (json.isNullOrBlank()) return null
+    private fun handleFavoriteResult(i: Intent) {
+        val id = searchId
+        val kw = searchKeyword ?: return
+        if (searchCompleted || favoritesResult != null) return
+        val json = i.getStringExtra("EXTRA_FAVORITE_DATA")
+        Log.i(TAG, "收藏夹返回(11002) len=${json?.length ?: 0}")
+        val all = parsePoiArray(json, PoiSource.FAVORITE, null)
+        val matched = all.filter { NavPoi.matchesKeyword(it, kw) }
+        favoritesResult = matched
+        searchListener?.onFavorites(matched)
+        if (globalResult != null) {
+            finishSearch(id, matched.isNotEmpty() || globalResult?.isNotEmpty() == true)
+        }
+    }
+
+    private fun onFavoriteGraceTimeout(id: Int) {
+        if (id != searchId || searchCompleted || favoritesResult != null) return
+        favoritesResult = emptyList()
+        searchListener?.onFavorites(emptyList())
+        if (globalResult != null) {
+            finishSearch(id, globalResult?.isNotEmpty() == true)
+        }
+    }
+
+    private fun finishSearch(id: Int, hasAny: Boolean) {
+        if (id != searchId || searchCompleted) return
+        searchCompleted = true
+        val cb = searchListener
+        searchListener = null
+        searchKeyword = null
+        awaitReady = false
+        cb?.onComplete(hasAny)
+    }
+
+    /** 解析 JSON 数组成候选地点；keyword 非空时只保留匹配项（收藏夹用）。 */
+    private fun parsePoiArray(json: String?, source: PoiSource, keyword: String?): List<NavPoi> {
+        if (json.isNullOrBlank()) return emptyList()
         return runCatching {
             val arr = JSONArray(json)
+            val out = ArrayList<NavPoi>(arr.length())
             for (idx in 0 until arr.length()) {
                 val o = arr.optJSONObject(idx) ?: continue
                 val lat = o.optDouble("latitude", 0.0)
@@ -276,44 +343,92 @@ class AmapKeywordNav(
                 if (lat == 0.0 && lon == 0.0) continue
                 if (lat !in -90.0..90.0 || lon !in -180.0..180.0) continue
                 val name = o.optString("name").ifBlank { "目的地" }
-                return@runCatching Triple(name, lat, lon)
+                val address = o.optString("address").ifBlank {
+                    o.optString("addr").ifBlank { "" }
+                }
+                val distance = NavPoi.parseDistance(o.opt("distance"))
+                    ?: NavPoi.estimateDistanceFromLocation(context, lat, lon)
+                val poi = NavPoi(
+                    name = name,
+                    address = address,
+                    distanceMeters = distance,
+                    latitude = lat,
+                    longitude = lon,
+                    source = source,
+                )
+                if (keyword != null && !NavPoi.matchesKeyword(poi, keyword)) continue
+                out.add(poi)
             }
-            null
-        }.getOrNull()
+            out
+        }.getOrElse {
+            Log.w(TAG, "解析候选地点失败: ${it.message}")
+            emptyList()
+        }
     }
 
-    // ---------- 路线规划导航（带倒计时） ----------
+    // ---------------- 旧直达入口（兜底/无桌面场景） ----------------
 
-    /**
-     * 发 10007 前先让高德界面到前台：高德在后台时 10007 只会被丢掉。
-     * 只发一次，之后只等 10019 STATE=8 —— 重发会重置高德的倒计时。
-     */
-    private fun attemptPlannedNavi() {
+    /** 搜索后直接取第一个结果（收藏匹配优先）发起导航；语音兜底和续航提醒使用。 */
+    fun navigate(keyword: String) {
+        val kw = keyword.trim()
+        if (kw.isEmpty()) return
+        var favorites: List<NavPoi> = emptyList()
+        var global: List<NavPoi> = emptyList()
+        search(kw, object : SearchListener {
+            override fun onFavorites(items: List<NavPoi>) {
+                favorites = items
+            }
+
+            override fun onGlobal(items: List<NavPoi>) {
+                global = items
+            }
+
+            override fun onComplete(hasAny: Boolean) {
+                val first = favorites.firstOrNull() ?: global.firstOrNull()
+                if (first != null) navigateTo(first) else onFailed(kw)
+            }
+        })
+    }
+
+    // ---------------- 选定地点后导航 ----------------
+
+    fun cancelPendingNavigation() {
+        naviToken++
+        pendingTarget = null
+        naviConfirmed = false
+    }
+
+    fun navigateTo(poi: NavPoi) {
+        start()
+        cancelSearch()
+        cancelPendingNavigation()
+        val token = naviToken
+        pendingTarget = poi
+        naviConfirmed = false
+        handler.postDelayed({ attemptPlannedNavi(token) }, NAVI_DELAY_MS)
+    }
+
+    private fun attemptPlannedNavi(token: Int) {
         val t = pendingTarget ?: return
-        if (naviConfirmed) return
-        // 高德已经在前台（比如导航中又说了一个目的地）就别再拉 UsbFillActivity，
-        // 那会把当前界面顶掉；只补一个 10007 即可。
+        if (token != naviToken || naviConfirmed) return
         if (VoiceAssistBus.currentPackage != APP_AMAP) {
-            Log.i(TAG, "拉起高德并准备路线规划: ${t.first}")
+            Log.i(TAG, "拉起高德并准备路线规划: ${t.name}")
             launchMapUi()
         }
         handler.postDelayed({
-            if (pendingTarget != t || naviConfirmed) return@postDelayed
-            Log.i(TAG, "路线规划导航(10007): ${t.first}")
-            sendNaviPlan(t.first, t.second, t.third)
-            // 兜底：高德进导航时不一定给第三方广播 10019（后台尤其明显），
-            // 不能只靠 STATE=8 触发"回桌面"，否则导航起来了 NUI 还停在高德界面。
+            if (token != naviToken || pendingTarget !== t || naviConfirmed) return@postDelayed
+            Log.i(TAG, "路线规划导航(10007): ${t.name} ${t.latitude},${t.longitude}")
+            sendNaviPlan(t.name, t.latitude, t.longitude)
             handler.postDelayed({
-                if (pendingTarget != t || naviConfirmed) return@postDelayed
-                Log.i(TAG, "未收到 STATE=8，按倒计时已结束处理: ${t.first}")
+                if (token != naviToken || pendingTarget !== t || naviConfirmed) return@postDelayed
+                Log.i(TAG, "未收到 STATE=8，按倒计时已结束处理: ${t.name}")
                 naviConfirmed = true
                 pendingTarget = null
-                onNavigating(t.first)
+                onNavigating(t.name)
             }, NAVI_FALLBACK_MS)
         }, NAVI_PREPARE_MS)
     }
 
-    /** 10007 传入终点：高德进路线规划页，倒计时结束后自动开始导航 */
     private fun sendNaviPlan(name: String, lat: Double, lon: Double) {
         val i = Intent(ACTION_RECV).apply {
             component = ComponentName(APP_AMAP, AMAP_AUTO_RECEIVER)
@@ -324,14 +439,13 @@ class AmapKeywordNav(
             putExtra("EXTRA_DLON", lon)
             putExtra("ENTRY_LAT", lat)
             putExtra("ENTRY_LON", lon)
-            putExtra("EXTRA_DEV", 0)      // 0 = gcj02 已加密
-            putExtra("EXTRA_M", -1)       // -1 = 默认规划策略
+            putExtra("EXTRA_DEV", 0)
+            putExtra("EXTRA_M", -1)
             putExtra("SOURCE_APP", "NUI")
             addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
         }
         runCatching { context.sendBroadcast(i) }
             .onFailure { Log.w(TAG, "发送路线规划导航广播失败: ${it.message}") }
-        // 顺带查一次状态（12404 → 10019）：已在导航中时高德不会主动重发 10019
         handler.postDelayed({ sendQueryState() }, 1200L)
     }
 }
