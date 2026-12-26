@@ -251,8 +251,8 @@ class VideoFullscreenActivity : Activity(), android.view.TextureView.SurfaceText
     /** CarPlay 进入前台/自动开关电前：全屏视频正在播放时暂停，保持进度并显示播放按钮，不自动恢复 */
     fun pauseForCarPlay() = pausePlaybackFor("CarPlay 进入前台：暂停全屏视频")
 
-    /** 屏幕关闭：全屏视频正在播放时暂停，保持进度并显示播放按钮，不自动恢复 */
-    fun pauseForScreenOff() = pausePlaybackFor("屏幕关闭：暂停全屏视频")
+    /** 挂 P 档：全屏视频正在播放时暂停一次，保持进度并显示播放按钮，不自动恢复 */
+    fun pauseForGearP() = pausePlaybackFor("挂 P 档：暂停全屏视频")
 
     private fun pausePlaybackFor(reason: String) {
         val mp = mediaPlayer ?: return
@@ -468,9 +468,9 @@ class VideoFullscreenActivity : Activity(), android.view.TextureView.SurfaceText
         fun pauseActiveForCarPlay() {
             active?.get()?.pauseForCarPlay()
         }
-        /** 供 MAIN 熄屏处理暂停当前全屏视频 */
-        fun pauseActiveForScreenOff() {
-            active?.get()?.pauseForScreenOff()
+        /** 供 MAIN 挂 P 档动作暂停当前全屏视频 */
+        fun pauseActiveForGearP() {
+            active?.get()?.pauseForGearP()
         }
         const val EXTRA_PATH = "extra_video_path"
         const val EXTRA_POSITION = "extra_video_position"

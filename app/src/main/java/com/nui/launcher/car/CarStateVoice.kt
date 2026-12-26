@@ -360,6 +360,22 @@ object CarStateVoice {
     @Volatile private var startupGraceUntil = 0L
     @Volatile private var lastAutoHold: Int? = null
     private val doorOpen = ConcurrentHashMap<Int, Boolean>()
+    @Volatile private var gearChangeOwner: Any? = null
+    @Volatile private var gearChangeListener: ((String) -> Unit)? = null
+
+    /** 复用现有档位监听回调：档位实际切换时通知（不新增属性监听/检测） */
+    @Synchronized
+    fun setGearChangeListener(owner: Any, listener: ((String) -> Unit)?) {
+        if (listener == null) {
+            if (gearChangeOwner === owner) {
+                gearChangeOwner = null
+                gearChangeListener = null
+            }
+        } else {
+            gearChangeOwner = owner
+            gearChangeListener = listener
+        }
+    }
 
     @Synchronized
     fun start(ctx: Context): Boolean {
@@ -504,6 +520,13 @@ object CarStateVoice {
         }
         if (gear == prev) return
         lastGear = gear
+        if (gear == "P") {
+            val cb = gearChangeListener
+            if (cb != null) {
+                runCatching { cb(gear) }
+                    .onFailure { Log.w(TAG, "P 档联动回调失败：${it.message}") }
+            }
+        }
         val text = gearVoiceText(ctx, gear).trim()
         val audio = gearAudio(ctx, gear)
         speak(

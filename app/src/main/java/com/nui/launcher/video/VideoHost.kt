@@ -284,13 +284,13 @@ class VideoHost(
         }
     }
 
-    /** 屏幕关闭：视频正在播放时暂停（保持当前视频/进度，不自动恢复） */
-    fun pauseForScreenOff() {
-        VideoFullscreenActivity.pauseActiveForScreenOff()
+    /** 挂 P 档：视频正在播放时暂停一次（保持当前视频/进度，不自动恢复）；不设持续屏蔽 */
+    fun pauseForGearP() {
+        VideoFullscreenActivity.pauseActiveForGearP()
         if (currentPath == null) return
         if (mediaPlayer?.isPlaying == true || wantPlaying) {
             pause()
-            Log.i(TAG, "屏幕关闭：暂停视频")
+            Log.i(TAG, "挂 P 档：暂停视频")
         }
     }
 

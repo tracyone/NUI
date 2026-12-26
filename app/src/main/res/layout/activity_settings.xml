@@ -3431,36 +3431,6 @@
                 android:layout_height="1dp"
                 android:background="@color/settings_divider" />
 
-            <!-- 调试：最近一次收到的屏幕熄灭/点亮广播（无 adb 时确认 SCREEN_OFF 是否送达） -->
-            <LinearLayout
-                android:id="@+id/optAboutScreenEvent"
-                android:layout_width="match_parent"
-                android:layout_height="56dp"
-                android:orientation="horizontal"
-                android:gravity="center_vertical"
-                android:paddingStart="8dp"
-                android:paddingEnd="8dp">
-
-                <TextView
-                    android:id="@+id/tvAboutScreenEventLabel"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:text="@string/about_screen_event"
-                    android:textColor="@color/settings_label"
-                    android:textSize="17sp" />
-
-                <TextView
-                    android:id="@+id/tvAboutScreenEvent"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="@string/about_screen_event_none"
-                    android:textColor="@color/settings_value"
-                    android:textSize="15sp"
-                    android:maxLines="1"
-                    android:ellipsize="end" />
-            </LinearLayout>
-
             <!-- 作者 -->
             <LinearLayout
                 android:layout_width="match_parent"

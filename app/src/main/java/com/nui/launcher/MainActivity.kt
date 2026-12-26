@@ -320,48 +320,8 @@ class MainActivity : AppCompatActivity() {
     // 闲置自动进入负一屏（类似屏保）：用户无操作达设定分钟后切到负一屏
     private val autoMinusHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var autoMinusRunnable: Runnable? = null
-    /** 屏幕是否已熄灭（收到 ACTION_SCREEN_OFF 后置 true，ACTION_SCREEN_ON 后清 false） */
-    private var screenOff = false
-    /** Activity 是否处于 onResume 状态：用于判断熄屏/亮屏后是否应由 NUI 恢复桌面浮窗 */
+    /** Activity 是否处于 onResume 状态：用于语音设置等前台判断 */
     private var activityResumed = false
-    /** 短时间关屏再开屏时，onResume 可能还没重新执行，这里主动补恢复桌面可见状态 */
-    private val screenOnRestoreRunnable = Runnable {
-        if (isFinishing || isDestroyed || !activityResumed || screenOff) return@Runnable
-        val pm = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
-        if (!pm.isInteractive) return@Runnable
-        val page = binding.viewPager.currentItem
-        Log.i(TAG_SCREEN, "屏幕点亮后恢复桌面状态 page=$page")
-        if (page == 1 && pagerIdle && !pendingDesktopFloatRestore &&
-            ::mapHost.isInitialized && !mapHost.isSuspendedForVoice() && !mapHost.isSuppressed()
-        ) {
-            mapHost.resumeFloat()
-            mapHost.setDividerVisible(true)
-            mapHost.refreshFloat()
-            mapHost.refreshDivider()
-            syncCornerMask()
-        }
-        if (page == 0 && ::wallpaper.isInitialized && wallpaper.hasMinusVideo()) {
-            minusVideo?.forceRestart()
-        }
-    }
-    /** 熄屏/亮屏调试记录：保存最近一次收到的屏幕事件，方便无 adb 时在设置-关于页确认是否收到 */
-    private val screenStateReceiver = object : android.content.BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            val action = intent?.action ?: return
-            if (action != Intent.ACTION_SCREEN_OFF && action != Intent.ACTION_SCREEN_ON) return
-            val pm = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
-            val page = if (::binding.isInitialized) binding.viewPager.currentItem else -1
-            val name = if (action == Intent.ACTION_SCREEN_OFF) "SCREEN_OFF" else "SCREEN_ON"
-            val time = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault())
-                .format(java.util.Date())
-            runCatching {
-                getSharedPreferences(SCREEN_DEBUG_PREFS, MODE_PRIVATE).edit()
-                    .putString(KEY_SCREEN_LAST_EVENT, "$name $time").apply()
-            }
-            Log.i(TAG_SCREEN, "收到屏幕广播 $name isInteractive=${pm.isInteractive} page=$page")
-            if (action == Intent.ACTION_SCREEN_OFF) onScreenOff() else onScreenOn()
-        }
-    }
     private var page0Ready = false
     private var appGridLoaded = false
     /** 上次计算应用网格时的 ViewPager2 高度（px），高度不变时跳过重算避免切页卡顿 */
@@ -388,10 +348,6 @@ class MainActivity : AppCompatActivity() {
 
         /** CarPlay 连接占位刷新间隔；轮询仅在 NUI 前台进行 */
         private const val CARPLAY_LINK_POLL_MS = 2000L
-        /** 熄屏/亮屏调试日志与最近事件记录 */
-        private const val TAG_SCREEN = "NUI.Screen"
-        private const val SCREEN_DEBUG_PREFS = "nui_screen_debug"
-        private const val KEY_SCREEN_LAST_EVENT = "last_event"
 
         /** 车机空调：写内/外循环用 vendor 属性（1=内循环，0=外循环，area 0） */
         private const val RECIRC_SERVICE = "hvac"
@@ -1660,14 +1616,13 @@ class MainActivity : AppCompatActivity() {
     private fun setupAutoMinusTimer() {
         autoMinusHandler.removeCallbacksAndMessages(null)
         autoMinusRunnable = null
-        if (screenOff) return
         if (!UiTheme.autoMinus(this)) return
         if (binding.viewPager.currentItem == 0) return
         if (navInfoHost?.isNavigating() == true) return   // 仅导航中不调度，巡航正常
         if (::videoHost.isInitialized && videoHost.isActive()) return  // 视频窗口激活中不调度
         val delayMs = UiTheme.autoMinusSeconds(this) * 1_000L
         val r = Runnable {
-            if (!isFinishing && !isDestroyed && !screenOff && UiTheme.autoMinus(this) &&
+            if (!isFinishing && !isDestroyed && UiTheme.autoMinus(this) &&
                 binding.viewPager.currentItem != 0 &&
                 navInfoHost?.isNavigating() != true &&     // 触发时再次确认未在导航
                 !(::videoHost.isInitialized && videoHost.isActive())  // 且视频已关闭
@@ -2379,21 +2334,14 @@ class MainActivity : AppCompatActivity() {
         // 手机插入检测：CarPlay 自动 USB 断电重连（每个 NUI 进程最多执行一次）
         com.nui.launcher.car.UsbPhoneAutoPower.start(applicationContext)
 
-        // 屏幕熄灭/点亮：熄屏后停止播放、禁止自动进负一屏、关闭悬浮地图
-        val screenFilter = android.content.IntentFilter().apply {
-            addAction(Intent.ACTION_SCREEN_OFF)
-            addAction(Intent.ACTION_SCREEN_ON)
-        }
-        if (android.os.Build.VERSION.SDK_INT >= 33) {
-            registerReceiver(screenStateReceiver, screenFilter, Context.RECEIVER_EXPORTED)
-        } else {
-            registerReceiver(screenStateReceiver, screenFilter)
-        }
-        Log.i(TAG_SCREEN, "屏幕状态接收器已注册")
-
         // CarPlay 界面进出检测：每次进入 CarPlay 都停导航/暂停媒体/挂起巡航广播，退出只恢复广播
         CarPlaySession.addListener(carPlaySessionListener)
         if (CarPlaySession.isForeground) binding.root.post { onCarPlayForegroundChanged(true) }
+
+        // 挂 P 档一次性动作：复用挂档语音现有档位监听回调（不新增检测、不持续拦截）
+        com.nui.launcher.car.CarStateVoice.setGearChangeListener(this) { gear ->
+            if (gear == "P") runOnUiThread { onGearParked() }
+        }
 
         // 车控后台：锁车自动关窗 + 档位/车门语音监听（车机服务未就绪时重试）
         Thread {
@@ -2622,12 +2570,6 @@ class MainActivity : AppCompatActivity() {
         tryLoadLocation()
         // 首次启动天气播报统一调度：30 秒后检查是否有天气，有则播完整版（含天气），无则播问候版
         scheduleFirstWeatherVoice()
-        // 若本 Activity 创建时屏幕已经熄灭（错过 SCREEN_OFF 广播），补执行一次熄屏屏蔽
-        val interactive = (getSystemService(Context.POWER_SERVICE) as android.os.PowerManager).isInteractive
-        if (!interactive) {
-            Log.i(TAG_SCREEN, "onCreate: 当前屏幕已熄灭，补执行熄屏屏蔽")
-            onScreenOff()
-        }
         if (intent?.getBooleanExtra(EXTRA_OPEN_SETTINGS, false) == true) {
             intent.removeExtra(EXTRA_OPEN_SETTINGS)
             if (binding.viewPager.currentItem != 1) binding.viewPager.setCurrentItem(1, false)
@@ -2635,55 +2577,15 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** 收到 ACTION_SCREEN_OFF：停止任何播放、关闭悬浮地图、禁止闲置自动进入负一屏 */
-    private fun onScreenOff() {
-        screenOff = true
-        Log.i(TAG_SCREEN, "SCREEN_OFF 联动开始")
-        // 先置全部静态屏蔽标志：随后 stop TTS 的结束回调若尝试恢复音乐，会被 MusicHost 熄屏标志拦住
-        MusicHost.setScreenOffFlag(true)
-        MapHost.setScreenOffFlag(true)
-        NuiTts.setScreenOffSuppressed(true)
-        // 1) 停 TTS/兜底音频
-        runCatching { NuiTts(applicationContext).stop() }
-            .onFailure { Log.w(TAG_SCREEN, "停止 TTS 失败: ${it.message}") }
-        Log.i(TAG_SCREEN, "已停止 TTS/兜底音频播报")
-        // 2) 音乐：暂停当前播放，并取消自动启动/自动播放/自动返回
-        if (::musicHost.isInitialized) {
-            musicHost.pauseForScreenOff()
-        } else {
-            Log.i(TAG_SCREEN, "MusicHost 尚未初始化，已设置熄屏屏蔽标记")
+    /** 挂 P 档一次性动作：仅在负一屏时切回桌面首页，并暂停当前音乐/视频；不设置持续拦截 */
+    private fun onGearParked() {
+        if (isFinishing || isDestroyed) return
+        Log.i("NUI.Main", "挂 P 档：退出负一屏并暂停媒体")
+        if (binding.viewPager.currentItem == 0) {
+            binding.viewPager.setCurrentItem(1, true)
         }
-        // 3) 视频与全屏视频、负一屏动态壁纸
-        com.nui.launcher.video.VideoFullscreenActivity.pauseActiveForScreenOff()
-        if (::videoHost.isInitialized) videoHost.pauseForScreenOff()
-        minusVideo?.pause()
-        Log.i(TAG_SCREEN, "视频/动态壁纸已请求暂停")
-        // 4) 悬浮地图：关闭浮窗 + 分割条 + 圆角遮罩，取消自动启动与自动返回
-        if (::mapHost.isInitialized) {
-            mapHost.onScreenOff()
-        } else {
-            Log.i(TAG_SCREEN, "MapHost 尚未初始化，已设置熄屏屏蔽标记")
-        }
-        if (::cornerMaskLayer.isInitialized) cornerMaskLayer.detach()
-        // 5) 取消闲置自动进入负一屏计时（onUserActive/onResume 的 setupAutoMinusTimer 也会被 screenOff 拦住）
-        autoMinusHandler.removeCallbacksAndMessages(null)
-        autoMinusRunnable = null
-        Log.i(TAG_SCREEN, "SCREEN_OFF 联动完成：已停止播放、禁止自动进负一屏、关闭悬浮地图")
-    }
-
-    /** 收到 ACTION_SCREEN_ON：解除熄屏屏蔽，恢复自动启动判断与闲置计时 */
-    private fun onScreenOn() {
-        screenOff = false
-        Log.i(TAG_SCREEN, "SCREEN_ON 联动开始")
-        NuiTts.setScreenOffSuppressed(false)
-        if (::musicHost.isInitialized) musicHost.resumeAfterScreenOff() else MusicHost.setScreenOffFlag(false)
-        if (::mapHost.isInitialized) mapHost.resumeAfterScreenOff() else MapHost.setScreenOffFlag(false)
-        if (UiTheme.autoMinus(this)) setupAutoMinusTimer()
-        // 短时间关屏又开屏时 Activity 可能未经历 onResume，延后补一次桌面浮窗/动态壁纸恢复；
-        // 若已正常 onResume 则这里的恢复是幂等的。
-        binding.root.removeCallbacks(screenOnRestoreRunnable)
-        binding.root.postDelayed(screenOnRestoreRunnable, 400L)
-        Log.i(TAG_SCREEN, "SCREEN_ON 联动完成：已解除熄屏屏蔽")
+        if (::musicHost.isInitialized) musicHost.pauseForGearP()
+        if (::videoHost.isInitialized) videoHost.pauseForGearP()
     }
 
     /** 首次启动天气播报延迟（ms）：等高德自动启动返回桌面（约10s）并留出操作时间，30 秒后再播 */
@@ -3185,12 +3087,12 @@ class MainActivity : AppCompatActivity() {
         carPlayLinkExecutor.shutdownNow()
         cancelPendingAcOff()
         CarPlaySession.removeListener(carPlaySessionListener)
+        com.nui.launcher.car.CarStateVoice.setGearChangeListener(this, null)
         VoiceAssistBus.removeListener(voiceAssistListener)
         VoiceAssistBus.removeCommandListener(voiceCommandListener)
         unregisterReceiver(amapDayNightReceiver)
         runCatching { unregisterReceiver(amapTunnelReceiver) }
         runCatching { unregisterReceiver(amapRangeReceiver) }
-        runCatching { unregisterReceiver(screenStateReceiver) }
         com.nui.launcher.nav.AmapRangeAlert.dismiss()
         runCatching { unregisterReceiver(packageChangeReceiver) }
         // if (::trafficLightMonitor.isInitialized) trafficLightMonitor.stop()

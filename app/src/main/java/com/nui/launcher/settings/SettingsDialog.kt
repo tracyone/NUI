@@ -959,11 +959,6 @@ class SettingsDialog(context: Context) : Dialog(context) {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
         }.getOrNull() ?: ""
         findViewById<TextView>(R.id.tvAboutVersion).text = ver
-        // 调试：显示最近一次收到的 SCREEN_OFF/SCREEN_ON，用于无 adb 时确认系统广播是否送达
-        val screenEvent = context.getSharedPreferences("nui_screen_debug", Context.MODE_PRIVATE)
-            .getString("last_event", null)
-        findViewById<TextView>(R.id.tvAboutScreenEvent).text =
-            screenEvent ?: context.getString(R.string.about_screen_event_none)
         refreshSystemIds()
     }
 
@@ -1534,12 +1529,10 @@ class SettingsDialog(context: Context) : Dialog(context) {
         findViewById<TextView>(R.id.tvAboutVersionLabel).setTextColor(p.label)
         findViewById<TextView>(R.id.tvAboutPinLabel).setTextColor(p.label)
         findViewById<TextView>(R.id.tvAboutSnLabel).setTextColor(p.label)
-        findViewById<TextView>(R.id.tvAboutScreenEventLabel).setTextColor(p.label)
         findViewById<TextView>(R.id.tvAboutAuthor).setTextColor(p.value)
         findViewById<TextView>(R.id.tvAboutVersion).setTextColor(p.value)
         findViewById<TextView>(R.id.tvAboutPin).setTextColor(p.value)
         findViewById<TextView>(R.id.tvAboutSn).setTextColor(p.value)
-        findViewById<TextView>(R.id.tvAboutScreenEvent).setTextColor(p.value)
         findViewById<TextView>(R.id.tvAutoCloseWindowsLabel).setTextColor(p.label)
         tvAutoCloseWindowsStatus.setTextColor(p.value)
         findViewById<TextView>(R.id.tvOptRestart).setTextColor(p.label)

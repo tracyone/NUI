@@ -378,9 +378,7 @@ class MapHost(
             if (suppressed) closeFloat()
             // 首次启动 NUI 时自动启动外部地图（高德），Activity 重建不重复执行
             if (autoLaunch && !autoLaunched) {
-                if (screenOffSuppressed) {
-                    Log.d(TAG, "start: map auto-launch deferred (screen off)")
-                } else if (suppressed) {
+                if (suppressed) {
                     Log.d(TAG, "start: map auto-launch deferred (carplay placeholder)")
                 } else {
                     scheduleLaunchAndReturnHome()
@@ -403,7 +401,7 @@ class MapHost(
         }
     }
 
-    private fun autoLaunchWantedBlocked(): Boolean = suppressed || screenOffSuppressed
+    private fun autoLaunchWantedBlocked(): Boolean = suppressed
 
     /** 外部切换 CarPlay 连接状态：连接时整个桌面地图浮窗/分割条/自动启动都收掉；
      *  断开后恢复（若之前还没自动启动过地图，则补一次自动启动）。 */
@@ -418,7 +416,7 @@ class MapHost(
             removeCornerMask()
         } else {
             Log.d(TAG, "setSuppressed(false)")
-            if (autoLaunchWanted && !autoLaunched && !screenOffSuppressed) {
+            if (autoLaunchWanted && !autoLaunched) {
                 autoLaunched = true
                 scheduleLaunchAndReturnHome()
             }
@@ -427,28 +425,6 @@ class MapHost(
 
     fun isSuppressed(): Boolean = suppressed
 
-    /** 屏幕关闭：关闭悬浮地图/分割条/圆角遮罩，取消自动启动与自动返回 */
-    fun onScreenOff() {
-        val hadPendingLaunch = autoLaunchTask != null
-        screenOffSuppressed = true
-        cancelAutoReturnHome()
-        if (hadPendingLaunch) autoLaunched = false
-        closeFloat()
-        setDividerVisible(false)
-        removeCornerMask()
-        Log.i(TAG, "屏幕关闭：关闭悬浮地图/分割条，取消自动启动与自动返回")
-    }
-
-    /** 屏幕点亮：解除熄屏屏蔽；若自动启动尚未执行，按原延迟补一次 */
-    fun resumeAfterScreenOff() {
-        if (!screenOffSuppressed) return
-        screenOffSuppressed = false
-        Log.i(TAG, "屏幕点亮：恢复地图自动启动判断")
-        if (!suppressed && autoLaunchWanted && !autoLaunched) {
-            autoLaunched = true
-            scheduleLaunchAndReturnHome()
-        }
-    }
 
     /** 按配置的启动延迟启动外部地图（桌面启动后第 N 秒），随后按返回延迟回桌面 */
     private fun scheduleLaunchAndReturnHome() {
@@ -460,8 +436,8 @@ class MapHost(
         autoReturnPending = true
         val launchDelayMs = UiTheme.mapLaunchDelaySec(context) * 1000L
         val task = Runnable {
-            if (screenOffSuppressed || suppressed) {
-                Log.i(TAG, "跳过到点的自动启动地图（屏幕关闭/CarPlay 屏蔽）")
+            if (suppressed) {
+                Log.i(TAG, "跳过到点的自动启动地图（CarPlay 屏蔽）")
                 autoLaunched = false
                 return@Runnable
             }
@@ -1871,12 +1847,6 @@ class MapHost(
         private const val DIVIDER_ICON_DP = 96
         /** autoLaunch 是否已执行过——静态变量，防止 Activity 重建导致重复启动外部地图 */
         private var autoLaunched = false
-        /** 屏幕已关闭：静态保存，屏蔽所有 MapHost 实例的自动启动 */
-        @Volatile private var screenOffSuppressed = false
-        /** 供 MainActivity 在 MapHost 尚未初始化时也能同步熄屏屏蔽状态 */
-        fun setScreenOffFlag(suppressed: Boolean) {
-            screenOffSuppressed = suppressed
-        }
         /** 右侧音乐栏最小宽度（dp）：低于此值音乐栏整体消失，地图吸附到最右端 */
         private const val MUSIC_PANEL_MIN_WIDTH_DP = 180
         /** 地图与音乐栏之间的间距（dp），与 MainActivity.syncRightPanel 保持一致 */
