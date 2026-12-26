@@ -15,6 +15,9 @@
     <uses-permission android:name="android.car.permission.CONTROL_CAR_CLIMATE" />
     <!-- 档位 GEAR_SELECTION(289408000) 读取权限；该 ROM 下为 normal，声明即授予 -->
     <uses-permission android:name="android.car.permission.CAR_POWERTRAIN" />
+    <!-- 油耗分析：读取油量/油箱容量/里程/续航（CAR_ENERGY 在车机 ROM 为 dangerous，首次打开页面时申请） -->
+    <uses-permission android:name="android.car.permission.CAR_ENERGY" />
+    <uses-permission android:name="android.car.permission.CAR_INFO" />
     <!-- 视频浏览器：读取视频媒体文件。Android 13+ 用 READ_MEDIA_VIDEO，旧版用 READ_EXTERNAL_STORAGE -->
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
@@ -82,6 +85,26 @@
             android:configChanges="orientation|screenSize|keyboardHidden|uiMode"
             android:screenOrientation="landscape"
             android:theme="@style/Theme.NUI" />
+
+        <!-- 油耗分析页：右侧面板样式，可加入 Dock / 应用列表 -->
+        <activity
+            android:name=".fuel.FuelAnalysisActivity"
+            android:exported="true"
+            android:icon="@drawable/ic_fuel_analysis"
+            android:label="@string/fuel_app_name"
+            android:configChanges="orientation|screenSize|keyboardHidden|navigation|smallestScreenSize|screenLayout|uiMode"
+            android:screenOrientation="landscape"
+            android:theme="@style/Theme.NUI.Transparent">
+        </activity>
+
+        <!-- 油耗统计调试注入：adb broadcast（release 包可用，走真实判定逻辑） -->
+        <receiver
+            android:name=".fuel.FuelDebugReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.nui.launcher.FUEL_DEBUG" />
+            </intent-filter>
+        </receiver>
 
         <!-- 全屏天气页：带启动入口，可加入 Dock / 应用列表 -->
         <activity

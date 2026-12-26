@@ -1725,6 +1725,10 @@ class MusicHost(
             handler.removeCallbacks(lyricTick)
         }
         updateLyricFloat()
+        // 退到其他页面/Activity 时必须同步摘掉 TYPE_APPLICATION_OVERLAY 歌词窗：
+        // updateLyricFloat 在 lyricFloatDenied 等早退分支下不会清理已有窗口，
+        // 否则歌词窗会残留在天气/油耗分析/设置等面板上方遮挡内容。
+        if (!v) hideLyricFloat()
     }
 
     private fun defaultFloatGeo() {

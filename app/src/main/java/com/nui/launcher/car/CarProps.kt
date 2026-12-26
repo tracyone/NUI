@@ -883,6 +883,32 @@ object CarProps {
         }
     }
 
+    /** 静默读取 float 车机属性（油量/油箱容量/里程等标准属性）：失败只返回 null，不污染 lastError */
+    fun readFloatProperty(ctx: Context, prop: Int, area: Int): Float? {
+        return try {
+            val pm = propertyManager(ctx) ?: return null
+            val m = pm.javaClass.getMethod(
+                "getFloatProperty", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType
+            )
+            (m.invoke(pm, prop, area) as? Number)?.toFloat()?.takeIf { it.isFinite() }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /** 静默读取 int 车机属性（续航/油量兜底等）：失败只返回 null，不污染 lastError */
+    fun readIntProperty(ctx: Context, prop: Int, area: Int): Int? {
+        return try {
+            val pm = propertyManager(ctx) ?: return null
+            val m = pm.javaClass.getMethod(
+                "getIntProperty", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType
+            )
+            (m.invoke(pm, prop, area) as? Number)?.toInt()
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     private fun rootCause(t: Throwable): String {
         var e = t
         while (e.cause != null && e.cause !== e) e = e.cause!!

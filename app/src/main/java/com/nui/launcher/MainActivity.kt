@@ -2334,6 +2334,10 @@ class MainActivity : AppCompatActivity() {
         // 手机插入检测：CarPlay 自动 USB 断电重连（每个 NUI 进程最多执行一次）
         com.nui.launcher.car.UsbPhoneAutoPower.start(applicationContext)
 
+        // 油耗统计：每次启动读取油量/里程，自动检测加油并记录区间油耗
+        com.nui.launcher.fuel.FuelTracker.maybeRequestCarEnergyPermission(this)
+        com.nui.launcher.fuel.FuelTracker.onLauncherStart(applicationContext)
+
         // CarPlay 界面进出检测：每次进入 CarPlay 都停导航/暂停媒体/挂起巡航广播，退出只恢复广播
         CarPlaySession.addListener(carPlaySessionListener)
         if (CarPlaySession.isForeground) binding.root.post { onCarPlayForegroundChanged(true) }
@@ -2732,6 +2736,10 @@ class MainActivity : AppCompatActivity() {
         if (requestCode == 1001 && grantResults.isNotEmpty() && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
             tryLoadLocation()
         }
+        if (requestCode == com.nui.launcher.fuel.FuelTracker.REQ_CAR_ENERGY) {
+            // 启动时申请的 CAR_ENERGY 授权成功后立即补采一次，避免 onCreate 首次采样被拒后要等 5 分钟
+            com.nui.launcher.fuel.FuelTracker.sampleAsync(applicationContext)
+        }
     }
 
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
@@ -2944,6 +2952,8 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         activityResumed = true
         AutoReturn.onHostResumed()
+        // 车机 ACC 熄火再上电不一定杀 NUI 进程：回桌面超过 5 分钟补采一次油量
+        com.nui.launcher.fuel.FuelTracker.onLauncherResume(applicationContext)
         android.util.Log.d("NUI.Main", "onResume page=${binding.viewPager.currentItem} launchedExternal=$launchedExternalApp")
         startCarPlayPlaceholderWatch()
         maskHandler.removeCallbacks(cornerMaskWatchdog)
@@ -3146,7 +3156,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** 计算 Dock 图标实际边长（px）：以设置里的图标比例为上限，再按 dock 栏当前可用高度
-     *  和可用宽度自适应收缩，保证 4 个图标 + 间距始终能完整放进 dock 栏。
+     *  和可用宽度自适应收缩，保证所有图标 + 间距始终能完整放进 dock 栏。
      *  —— DPI 调大后每 dp 折算的像素变多、可用 dp 变少，若仍用固定 90dp*scale 就会溢出被裁。 */
     private fun dockIconSizePx(): Int {
         val dm = resources.displayMetrics
@@ -3344,7 +3354,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** 渲染 dock 槽位：固定 4 个槽位（3 固定 + 1 可自定义），在 dockItems 内垂直居中。
+    /** 渲染 dock 槽位：3 个固定槽位（地图/音乐/最近）+ 用户可自定义槽位，在 dockItems 内垂直居中。
      *  空槽显示加号，已填显示应用图标（图标大小随 [UiTheme.dockIconScale]）。 */
     private fun renderDock() {
         binding.dockItems.removeAllViews()
@@ -3352,7 +3362,7 @@ class MainActivity : AppCompatActivity() {
         // 图标尺寸自适应：按设置比例为上限，再受 dock 栏可用高/宽约束（DPI 变化也不会溢出被裁）
         val size = dockIconSizePx()
         val gap = (2 * dp).toInt()   // 图标间距 2dp
-        // 固定 4 个槽位：前 3 个固定（地图/音乐/最近）+ 1 个用户可自定义
+        // 固定 3 个槽位：地图/音乐/最近 + 用户可自定义槽位
         val slotCount = DockSlots.FIXED_COUNT + DockConfig.SLOT_COUNT
         val dark = UiTheme.isDark(this)
         val p = UiTheme.palette(this)
@@ -4606,11 +4616,13 @@ class MainActivity : AppCompatActivity() {
             )
             // 内置视频播放器虚拟条目：与 NUI 同包名会被自包过滤，需像「桌面设置」一样手动注入
             val videoEntry = com.nui.launcher.video.VideoShortcut.model(this)
+            // 油耗分析虚拟条目：同包名会被自包过滤，与内置视频一样显式注入
+            val fuelEntry = com.nui.launcher.fuel.FuelShortcut.model(this)
             // 空调面板是系统应用、没有 LAUNCHER 入口，装了才注入一个「空调」图标
             val climateEntry = if (com.nui.launcher.climate.ClimateHost.isInstalled(this)) {
                 com.nui.launcher.climate.ClimateHost.model(this)
             } else null
-            val allApps = listOfNotNull(settingsEntry, videoEntry, climateEntry) + apps
+            val allApps = listOfNotNull(settingsEntry, videoEntry, fuelEntry, climateEntry) + apps
             // 实际行数 = min(屏幕可容纳最大行数, 应用所需行数)：应用不足整屏时均分可用高度，
             // 不留空行（18 个应用按 3 行均分，而不是算 4 行留空一整行）
             val needRows = maxOf(1, (allApps.size + 5) / 6)

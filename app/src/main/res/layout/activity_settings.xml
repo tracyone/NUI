@@ -3329,6 +3329,39 @@
                 android:layout_marginBottom="20dp"
                 android:background="@color/settings_divider" />
 
+            <!-- 油耗分析：打开独立全屏/右侧面板页 -->
+            <LinearLayout
+                android:id="@+id/optFuelAnalysis"
+                android:layout_width="match_parent"
+                android:layout_height="56dp"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp">
+
+                <TextView
+                    android:id="@+id/tvOptFuelAnalysis"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@string/fuel_analysis_title"
+                    android:textColor="@color/settings_label"
+                    android:textSize="17sp" />
+
+                <TextView
+                    android:id="@+id/tvOptFuelAnalysisValue"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="查看 ›"
+                    android:textColor="@color/settings_value"
+                    android:textSize="17sp" />
+            </LinearLayout>
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:background="@color/settings_divider" />
+
             <!-- 重启桌面（放最前，DPI 大时打开关于面板第一眼可见） -->
             <LinearLayout
                 android:id="@+id/optRestart"

@@ -36,6 +36,10 @@ object DockPickerDialog {
         if (com.nui.launcher.video.VideoShortcut.PKG_VIDEO !in exclude) {
             runCatching { com.nui.launcher.video.VideoShortcut.model(context) }.getOrNull()?.let { apps.add(it) }
         }
+        // 置顶：虚拟条目 —— 油耗分析页
+        if (com.nui.launcher.fuel.FuelShortcut.PKG_FUEL !in exclude) {
+            runCatching { com.nui.launcher.fuel.FuelShortcut.model(context) }.getOrNull()?.let { apps.add(it) }
+        }
         apps += pm.queryIntentActivities(main, 0).mapNotNull { ri ->
             val pkg = ri.activityInfo.packageName
             val launch = pm.getLaunchIntentForPackage(pkg) ?: return@mapNotNull null

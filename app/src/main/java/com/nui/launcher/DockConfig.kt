@@ -15,10 +15,22 @@ object DockConfig {
     private const val PREFS = "nui_dock"
     private const val KEY = "slots"
     const val SLOT_COUNT = 1
+    private const val KEY_FUEL_DEFAULT = "fuel_default_added"
 
     fun slots(context: Context): List<String?> {
-        val s = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(KEY, "") ?: ""
+        val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        // 首次升级默认把「油耗分析」放进用户自定义槽位（可长按移除，移除后不再自动恢复）
+        if (!sp.getBoolean(KEY_FUEL_DEFAULT, false)) {
+            val cur = sp.getString(KEY, "") ?: ""
+            val next = if (!sp.contains(KEY) || cur.isBlank()) {
+                com.nui.launcher.fuel.FuelShortcut.PKG_FUEL
+            } else cur
+            sp.edit {
+                putString(KEY, next)
+                putBoolean(KEY_FUEL_DEFAULT, true)
+            }
+        }
+        val s = sp.getString(KEY, "") ?: ""
         val parts = s.split('\n')
         return (0 until SLOT_COUNT).map { i -> parts.getOrNull(i)?.takeIf { it.isNotEmpty() } }
     }
@@ -42,6 +54,8 @@ object DockConfig {
             if (pkg == StockHome.PKG_STOCK_HOME) return@map runCatching { StockHome.model(context) }.getOrNull()
             if (pkg == com.nui.launcher.video.VideoShortcut.PKG_VIDEO)
                 return@map runCatching { com.nui.launcher.video.VideoShortcut.model(context) }.getOrNull()
+            if (pkg == com.nui.launcher.fuel.FuelShortcut.PKG_FUEL)
+                return@map runCatching { com.nui.launcher.fuel.FuelShortcut.model(context) }.getOrNull()
             val launch = pm.getLaunchIntentForPackage(pkg) ?: return@map null
             val label = runCatching {
                 pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()

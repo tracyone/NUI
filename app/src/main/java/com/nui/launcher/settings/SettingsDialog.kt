@@ -330,6 +330,13 @@ class SettingsDialog(context: Context) : Dialog(context) {
                 android.widget.Toast.LENGTH_SHORT
             ).show()
         }
+        findViewById<View>(R.id.optFuelAnalysis).setOnClickListener {
+            dismiss()
+            context.startActivity(
+                Intent(context, com.nui.launcher.fuel.FuelAnalysisActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }
         findViewById<View>(R.id.optRestart).setOnClickListener { restartDesktop() }
         tvAboutPin = findViewById(R.id.tvAboutPin)
         tvAboutSn = findViewById(R.id.tvAboutSn)
@@ -1536,6 +1543,8 @@ class SettingsDialog(context: Context) : Dialog(context) {
         findViewById<TextView>(R.id.tvAutoCloseWindowsLabel).setTextColor(p.label)
         tvAutoCloseWindowsStatus.setTextColor(p.value)
         findViewById<TextView>(R.id.tvOptRestart).setTextColor(p.label)
+        findViewById<TextView>(R.id.tvOptFuelAnalysis).setTextColor(p.label)
+        findViewById<TextView>(R.id.tvOptFuelAnalysisValue).setTextColor(p.value)
         updateLeftMenuFade()
         updateRightPanelFade()
         // 应用
