@@ -76,17 +76,71 @@ data class NavPoi(
             }
         }
 
-        /** 收藏夹本地过滤：名称/地址包含关键词（或用户说的是收藏全名的核心部分）。 */
-        fun matchesKeyword(poi: NavPoi, keyword: String): Boolean {
+        /** 收藏夹本地过滤：命中任意一种匹配方式即可。 */
+        fun matchesKeyword(poi: NavPoi, keyword: String): Boolean =
+            favoriteMatchScore(poi, keyword) > 0
+
+        /**
+         * 收藏夹匹配打分（0 表示不匹配，越大越优先）：
+         * 1. 名称/地址包含关键词；
+         * 2. 关键词包含完整收藏名称（用户多说了一截）；
+         * 3. 名称乱序/省略匹配：例如「饶平江门银行」->「江门农商银行（饶平支行）」。
+         *    要求关键词字符基本全部出现在名称中，且相邻二字片段（bigram）有足够重叠，
+         *    既支持换序和省略“农商/支行”等词，又避免只靠零散单字误匹配。
+         */
+        fun favoriteMatchScore(poi: NavPoi, keyword: String): Int {
             val kw = normalize(keyword)
-            if (kw.isEmpty()) return true
+            if (kw.isEmpty()) return 1
             val name = normalize(poi.name)
             val addr = normalize(poi.address)
-            if (name.contains(kw) || addr.contains(kw)) return true
-            if (kw.contains(name) && name.length >= 2) return true
             // 中文地名常见“万达广场 珠海店”这类分隔，去掉常见后缀再尝试一次
             val trimmedKw = kw.removeSuffix("附近").removeSuffix("这边").removeSuffix("那里")
-            return trimmedKw.length >= 2 && (name.contains(trimmedKw) || addr.contains(trimmedKw))
+            val queries = listOf(kw, trimmedKw).filter { it.isNotEmpty() }.distinct()
+            for (q in queries) {
+                if (name == q) return 10000
+                if (name.contains(q)) {
+                    return 9000 - (name.length - q.length).coerceIn(0, 100) + q.length
+                }
+                if (addr.contains(q)) {
+                    return 8000 - (addr.length - q.length).coerceIn(0, 100) + q.length
+                }
+                if (q.contains(name) && name.length >= 2) {
+                    return 7000 + name.length.coerceAtMost(100)
+                }
+            }
+            val fuzzyKeyword = trimmedKw.ifEmpty { kw }
+            return fuzzyNameScore(fuzzyKeyword, name)
+        }
+
+        /** 名称的乱序/省略模糊匹配打分；只对长度 >=4 的关键词启用，避免单字误命中。 */
+        private fun fuzzyNameScore(kw: String, name: String): Int {
+            if (kw.length < 4 || name.length < 3) return 0
+            val counts = HashMap<Char, Int>()
+            for (c in name) counts[c] = (counts[c] ?: 0) + 1
+            var matchedChars = 0
+            for (c in kw) {
+                val left = counts[c] ?: 0
+                if (left > 0) {
+                    matchedChars++
+                    counts[c] = left - 1
+                }
+            }
+            val charRatio = matchedChars.toFloat() / kw.length
+            if (charRatio < 0.8f) return 0
+
+            val kwBigrams = (0 until kw.length - 1).map { kw.substring(it, it + 2) }.toSet()
+            val nameBigrams = (0 until name.length - 1).map { name.substring(it, it + 2) }.toSet()
+            val shared = kwBigrams.count { it in nameBigrams }
+            val bigramRatio = shared.toFloat() / kwBigrams.size
+            val minBigramRatio = when {
+                kw.length <= 4 -> 0.66f
+                kw.length <= 6 -> 0.5f
+                else -> 0.45f
+            }
+            if (shared < 2 || bigramRatio < minBigramRatio) return 0
+            // 有缺字时要求更多连续片段证据，降低偏长句子的误匹配概率
+            if (charRatio < 0.99f && shared < 3) return 0
+            return 5000 + (charRatio * 1000).toInt() + (bigramRatio * 1000).toInt() + shared
         }
 
         private fun normalize(s: String): String =

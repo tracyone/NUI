@@ -303,7 +303,10 @@ class AmapKeywordNav(
         val json = i.getStringExtra("EXTRA_FAVORITE_DATA")
         Log.i(TAG, "收藏夹返回(11002) len=${json?.length ?: 0}")
         val all = parsePoiArray(json, PoiSource.FAVORITE, null)
-        val matched = all.filter { NavPoi.matchesKeyword(it, kw) }
+        val matched = all.map { it to NavPoi.favoriteMatchScore(it, kw) }
+            .filter { it.second > 0 }
+            .sortedByDescending { it.second }
+            .map { it.first }
         favoritesResult = matched
         searchListener?.onFavorites(matched)
         if (globalResult != null) {
