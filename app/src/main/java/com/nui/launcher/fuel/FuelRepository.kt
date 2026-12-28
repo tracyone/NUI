@@ -81,6 +81,8 @@ data class ObserveResult(
  */
 object FuelRepository {
     const val DEFAULT_CAPACITY_L = 47f
+    /** 原厂续航无法直接换算百分比时，用这个满油续航基准做保守估算；观察到的更高续航会自动抬高基准 */
+    const val DEFAULT_FULL_RANGE_KM = 700f
 
     private const val PREFS = "nui_fuel_stats"
     private const val KEY_RECORDS = "records"
@@ -92,6 +94,7 @@ object FuelRepository {
     private const val KEY_PENDING_LEVEL = "pending_level_pct"
     private const val KEY_PENDING_ODO = "pending_odo_km"
     private const val KEY_PENDING_AT = "pending_at"
+    private const val KEY_FULL_RANGE_KM = "full_range_km"
 
     /** 判定为加油的最小增量：约 5 升，或油量上升 10% */
     private const val REFUEL_MIN_LITERS = 5.0f
@@ -265,6 +268,27 @@ object FuelRepository {
     @Synchronized
     fun clear(ctx: Context) {
         prefs(ctx).edit().clear().apply()
+    }
+
+    /** 当前使用的满油续航基准（用于策略2：原厂续航反推剩余油量百分比） */
+    @Synchronized
+    fun fullRangeKm(ctx: Context): Float {
+        val sp = prefs(ctx)
+        return sp.getFloat(KEY_FULL_RANGE_KM, 0f)
+            .takeIf { it in DEFAULT_FULL_RANGE_KM..1000f } ?: DEFAULT_FULL_RANGE_KM
+    }
+
+    /** 用观察到的续航校准满油续航基准（只升不降，避免半箱油时低估百分比） */
+    @Synchronized
+    fun calibrateFullRange(ctx: Context, observedRangeKm: Int): Float {
+        val sp = prefs(ctx)
+        val current = fullRangeKm(ctx)
+        val observed = observedRangeKm.toFloat().takeIf { it in 1f..1000f } ?: return current
+        val next = max(current, observed).coerceAtMost(1000f)
+        if (next > current + 1f) {
+            sp.edit().putFloat(KEY_FULL_RANGE_KM, next).apply()
+        }
+        return next
     }
 
     private fun computeStats(

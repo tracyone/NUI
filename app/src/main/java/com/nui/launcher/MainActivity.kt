@@ -3780,6 +3780,10 @@ class MainActivity : AppCompatActivity() {
                 CarProps.armSummerMode(applicationContext)
                 NuiToast.show(this, "夏天模式已开启：下次锁车四窗留缝（仅一次）", Toast.LENGTH_LONG)
             }
+            is com.nui.launcher.voice.VoiceCommand.MusicSearch ->
+                com.nui.launcher.voice.VoiceMusicSearch.search(this, command.query)
+            is com.nui.launcher.voice.VoiceCommand.MusicPlay ->
+                com.nui.launcher.voice.VoiceMusicSearch.playIfNotPlaying(this)
         }
     }
 

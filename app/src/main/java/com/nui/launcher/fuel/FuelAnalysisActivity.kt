@@ -5,6 +5,7 @@ import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -13,16 +14,17 @@ import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
-import android.widget.Toast
+import androidx.appcompat.widget.AppCompatTextView
+import androidx.core.widget.NestedScrollView
+import androidx.core.widget.TextViewCompat
 import androidx.appcompat.app.AppCompatActivity
-import com.nui.launcher.NuiToast
 import com.nui.launcher.R
 import com.nui.launcher.UiTheme
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /**
  * 油耗分析页：
@@ -34,7 +36,7 @@ import java.util.Locale
 class FuelAnalysisActivity : AppCompatActivity() {
 
     override fun attachBaseContext(base: Context) {
-        super.attachBaseContext(UiTheme.overrideUiDpi(base))
+        super.attachBaseContext(UiTheme.overrideFuelUiScale(base))
     }
 
     private lateinit var gauge: FuelGaugeView
@@ -61,8 +63,15 @@ class FuelAnalysisActivity : AppCompatActivity() {
     private lateinit var trendPage: View
     private lateinit var monthlyPage: View
     private lateinit var historyPage: View
+    private lateinit var advancedPage: View
     private lateinit var tabButtons: List<TextView>
+    private lateinit var tvAdvancedRaw: TextView
+    private lateinit var tvAdvancedScale: TextView
     private var selectedRightTab = 0
+    /** 油耗页放大到较高比例时窗口宽度不足，自动切为上下单列布局 */
+    private var narrowLayout = false
+    private lateinit var mainScroll: NestedScrollView
+    private var pendingScrollY = 0
 
     private lateinit var tvTrendBest: TextView
     private lateinit var tvTrendWorst: TextView
@@ -87,8 +96,11 @@ class FuelAnalysisActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        selectedRightTab = savedInstanceState?.getInt(STATE_RIGHT_TAB, 0) ?: 0
+        pendingScrollY = savedInstanceState?.getInt(STATE_SCROLL_Y, 0) ?: 0
         // 窗口形态与天气页一致：右侧面板，左侧让出 Dock；背景透明，Dock 始终可见
-        val dm = resources.displayMetrics
+        // 窗口留白按全局界面 DPI 计算，避免油耗页独立缩放时覆盖 Dock
+        val baseDm = UiTheme.overrideUiDpi(applicationContext).resources.displayMetrics
         val edge = UiTheme.dockStyle(this) == UiTheme.DockStyle.EDGE
         val dockRightDp = if (edge) 96f + 12 else 8f + 96f + 12
         window.apply {
@@ -97,20 +109,30 @@ class FuelAnalysisActivity : AppCompatActivity() {
             clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
             setGravity(Gravity.END or Gravity.BOTTOM)
             setLayout(
-                dm.widthPixels - (dockRightDp * dm.density).toInt(),
+                baseDm.widthPixels - (dockRightDp * baseDm.density).toInt(),
                 ViewGroup.LayoutParams.MATCH_PARENT,
             )
         }
         setContentView(buildUi())
+        if (pendingScrollY > 0) {
+            mainScroll.post { mainScroll.scrollTo(0, pendingScrollY) }
+        }
         FuelTracker.maybeRequestCarEnergyPermission(this)
         reload()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt(STATE_RIGHT_TAB, selectedRightTab)
+        if (::mainScroll.isInitialized) outState.putInt(STATE_SCROLL_Y, mainScroll.scrollY)
     }
 
     override fun onResume() {
         super.onResume()
         reload()
         FuelTracker.sampleAsync(this) {
-            if (!isFinishing && !isDestroyed) reload()
+            if (isFinishing || isDestroyed) return@sampleAsync
+            reload()
         }
     }
 
@@ -122,7 +144,8 @@ class FuelAnalysisActivity : AppCompatActivity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == FuelTracker.REQ_CAR_ENERGY) {
             FuelTracker.sampleAsync(this) {
-                if (!isFinishing && !isDestroyed) reload()
+                if (isFinishing || isDestroyed) return@sampleAsync
+                reload()
             }
         }
     }
@@ -133,6 +156,10 @@ class FuelAnalysisActivity : AppCompatActivity() {
         val edge = UiTheme.dockStyle(this) == UiTheme.DockStyle.EDGE
         val inset = if (edge) 0 else dp(8)
         val radius = if (edge) 0f else dpf(24f)
+        val dockRightDp = if (edge) 96f + 12 else 8f + 96f + 12
+        val baseDm = UiTheme.overrideUiDpi(applicationContext).resources.displayMetrics
+        val windowWidthDp = (baseDm.widthPixels - (dockRightDp * baseDm.density).toInt()) / density
+        narrowLayout = windowWidthDp < 620f
 
         val outer = FrameLayout(this).apply { setBackgroundColor(Color.TRANSPARENT) }
         val root = FrameLayout(this).apply {
@@ -165,17 +192,32 @@ class FuelAnalysisActivity : AppCompatActivity() {
 
         column.addView(buildTopBar())
 
-        val main = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
+        // 主内容区在高 DPI 下会超过可用高度，放进可滚动容器；DPI 正常时仍铺满剩余空间
+        mainScroll = NestedScrollView(this).apply {
+            isFillViewport = true
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
         }
-        column.addView(main, LinearLayout.LayoutParams(
+        column.addView(mainScroll, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f).apply { topMargin = dp(10) })
+
+        val main = LinearLayout(this).apply {
+            orientation = if (narrowLayout) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+        }
+        mainScroll.addView(main, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            if (narrowLayout) FrameLayout.LayoutParams.WRAP_CONTENT else dp(590)))
 
         // 左列：油量 + 综合统计 + 上次加油后
         val left = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
-        main.addView(left, LinearLayout.LayoutParams(dp(300), LinearLayout.LayoutParams.MATCH_PARENT))
+        if (narrowLayout) {
+            main.addView(left, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        } else {
+            main.addView(left, LinearLayout.LayoutParams(dp(300), LinearLayout.LayoutParams.MATCH_PARENT))
+        }
         left.addView(buildGaugeCard(), LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, dp(248)))
         left.addView(buildSummaryCard(), LinearLayout.LayoutParams(
@@ -183,13 +225,18 @@ class FuelAnalysisActivity : AppCompatActivity() {
         left.addView(buildSinceLastCard(), LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, dp(158)).apply { topMargin = dp(10) })
 
-        // 右列：分段切换（油耗趋势 / 月度统计 / 加油记录）
+        // 右列：分段切换（油耗趋势 / 月度统计 / 加油记录 / 高级）
         val right = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
-        main.addView(right, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
-            marginStart = dp(14)
-        })
+        if (narrowLayout) {
+            main.addView(right, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(590)).apply { topMargin = dp(12) })
+        } else {
+            main.addView(right, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
+                marginStart = dp(14)
+            })
+        }
         right.addView(buildRightTabs(), LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, dp(40)))
         val rightContent = FrameLayout(this)
@@ -199,12 +246,14 @@ class FuelAnalysisActivity : AppCompatActivity() {
         trendPage = buildTrendCard()
         monthlyPage = buildMonthlyCard()
         historyPage = buildHistoryCard()
-        val pages = listOf(trendPage, monthlyPage, historyPage)
+        advancedPage = buildAdvancedCard()
+        val pages = listOf(trendPage, monthlyPage, historyPage, advancedPage)
         for ((i, page) in pages.withIndex()) {
             rightContent.addView(page, FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-            page.visibility = if (i == 0) View.VISIBLE else View.GONE
+            page.visibility = if (i == selectedRightTab) View.VISIBLE else View.GONE
         }
+        selectRightTab(selectedRightTab)
 
         return outer
     }
@@ -256,18 +305,22 @@ class FuelAnalysisActivity : AppCompatActivity() {
             setPadding(dp(12), 0, 0, 0)
         }
         titleCol.addView(textView(getString(R.string.fuel_analysis_title), 21.5f, Color.WHITE, bold = true))
-        titleCol.addView(textView("自动识别加油 · 根据油量变化估算", 11f, 0xA6FFFFFF.toInt()),
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(2)
-            })
+        if (!narrowLayout) {
+            titleCol.addView(textView("自动识别加油 · 根据油量变化估算", 11f, 0xA6FFFFFF.toInt()),
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(2)
+                })
+        }
         bar.addView(titleCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
         tvUpdated = textView("等待首次油量读数", 11.5f, 0xB3FFFFFF.toInt(), gravity = Gravity.END)
-        bar.addView(tvUpdated, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-            marginEnd = dp(10)
-        })
+        if (!narrowLayout) {
+            bar.addView(tvUpdated, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = dp(10)
+            })
+        }
 
         val refresh = TextView(this).apply {
             text = "↻ 刷新"
@@ -470,20 +523,22 @@ class FuelAnalysisActivity : AppCompatActivity() {
             background = roundedBg(0x12FFFFFF, dp(20), 0x22FFFFFF)
             setPadding(dp(4), dp(4), dp(4), dp(4))
         }
-        val titles = listOf("油耗趋势", "月度统计", "加油记录")
+        val titles = listOf("油耗趋势", "月度统计", "加油记录", "高级")
         tabButtons = titles.mapIndexed { index, title ->
-            TextView(this).apply {
+            AppCompatTextView(this).apply {
                 text = title
-                textSize = 12.5f
                 gravity = Gravity.CENTER
                 includeFontPadding = false
+                maxLines = 1
                 setOnClickListener { selectRightTab(index) }
             }.also { tv ->
+                TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(
+                    tv, 8, 12, 1, TypedValue.COMPLEX_UNIT_SP)
                 bar.addView(tv, LinearLayout.LayoutParams(
                     0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
             }
         }
-        listOf(0, 1, 2).forEach { styleTabButton(it) }
+        titles.indices.forEach { styleTabButton(it) }
         return bar
     }
 
@@ -498,12 +553,111 @@ class FuelAnalysisActivity : AppCompatActivity() {
 
     private fun selectRightTab(index: Int) {
         if (!::trendPage.isInitialized) return
-        selectedRightTab = index.coerceIn(0, 2)
+        selectedRightTab = index.coerceIn(0, 3)
         trendPage.visibility = if (selectedRightTab == 0) View.VISIBLE else View.GONE
         monthlyPage.visibility = if (selectedRightTab == 1) View.VISIBLE else View.GONE
         historyPage.visibility = if (selectedRightTab == 2) View.VISIBLE else View.GONE
+        advancedPage.visibility = if (selectedRightTab == 3) View.VISIBLE else View.GONE
         tabButtons.indices.forEach { styleTabButton(it) }
         if (selectedRightTab == 1) renderMonthly()
+        if (selectedRightTab == 3) renderAdvanced()
+    }
+
+    private fun buildAdvancedCard(): LinearLayout {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            background = glassCard()
+        }
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        header.addView(textView("高级 · 原始数据", 14f, 0xD9FFFFFF.toInt(), bold = true))
+        header.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        tvAdvancedScale = textView("", 11.5f, accentTeal, bold = true, gravity = Gravity.END)
+        header.addView(tvAdvancedScale)
+        card.addView(header)
+
+        fun scaleButton(label: String, onClick: () -> Unit): TextView = TextView(this).apply {
+            text = label
+            textSize = 11.5f
+            setTextColor(0xFFEAF8FF.toInt())
+            typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD)
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = roundedBg(0x22FFFFFF, dp(14), 0x2AFFFFFF)
+            setOnClickListener { onClick() }
+        }
+
+        val scaleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        scaleRow.addView(scaleButton("缩小") { changeFuelScale(-0.05f) },
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        scaleRow.addView(scaleButton("放大") { changeFuelScale(0.05f) },
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(8)
+            })
+        scaleRow.addView(scaleButton("重置") { resetFuelScale() },
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(8)
+            })
+        card.addView(scaleRow, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(10)
+        })
+        card.addView(textView("仅调整油耗页大小，不影响桌面和其他应用", 10.5f, 0x80FFFFFF.toInt()),
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(6)
+            })
+
+        val scroll = NestedScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            clipToPadding = false
+        }
+        tvAdvancedRaw = textView("", 11.5f, 0xCCFFFFFF.toInt()).apply {
+            typeface = android.graphics.Typeface.create("monospace", android.graphics.Typeface.NORMAL)
+            setLineSpacing(dp(2).toFloat(), 1f)
+            // 让原始数据区域优先消费纵向滑动，避免被外层页面滚动抢走
+            setOnTouchListener { v, _ ->
+                v.parent?.requestDisallowInterceptTouchEvent(true)
+                false
+            }
+        }
+        val rawBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            background = roundedBg(0x10FFFFFF, dp(12), 0x16FFFFFF)
+        }
+        rawBox.addView(tvAdvancedRaw, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        scroll.addView(rawBox, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+        card.addView(scroll, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f).apply { topMargin = dp(8) })
+        return card
+    }
+
+    private fun changeFuelScale(delta: Float) {
+        val current = UiTheme.fuelUiScale(this)
+        val next = ((current + delta) * 20f).roundToInt() / 20f
+        applyFuelScale(next)
+    }
+
+    private fun resetFuelScale() {
+        applyFuelScale(1f)
+    }
+
+    private fun applyFuelScale(scale: Float) {
+        val target = scale.coerceIn(0.40f, 2.00f)
+        if (kotlin.math.abs(target - UiTheme.fuelUiScale(this)) < 0.001f) return
+        UiTheme.setFuelUiScale(this, target)
+        recreate()
     }
 
     private fun buildMonthlyCard(): LinearLayout {
@@ -761,7 +915,7 @@ class FuelAnalysisActivity : AppCompatActivity() {
         header.addView(tvHistoryCount)
         card.addView(header)
 
-        val scroll = ScrollView(this).apply {
+        val scroll = NestedScrollView(this).apply {
             isVerticalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER
             clipToPadding = false
@@ -845,6 +999,19 @@ class FuelAnalysisActivity : AppCompatActivity() {
         }
 
         renderHistory(snapshot.records)
+        renderAdvanced()
+    }
+
+    private fun renderAdvanced() {
+        if (!::tvAdvancedRaw.isInitialized) return
+        val pct = (UiTheme.fuelUiScale(this) * 100f).roundToInt()
+        tvAdvancedScale.text = "界面大小 $pct%"
+        val sections = ArrayList<String>(3)
+        FuelTracker.lastError?.takeIf { it.isNotBlank() }?.let { sections.add("【错误】\n$it") }
+        FuelTracker.lastDebugNotice?.takeIf { it.isNotBlank() }?.let { sections.add("【调试提示】\n$it") }
+        FuelTracker.lastInfo?.takeIf { it.isNotBlank() }?.let { sections.add("【读取结果】\n$it") }
+        if (sections.isEmpty()) sections.add("暂无原始数据，可点右上角“刷新”重新读取车辆数据。")
+        tvAdvancedRaw.text = sections.joinToString("\n\n")
     }
 
     private fun renderHistory(records: List<RefuelRecord>) {
@@ -982,12 +1149,9 @@ class FuelAnalysisActivity : AppCompatActivity() {
 
     private fun refreshNow() {
         tvUpdated.text = "正在读取车辆油量…"
-        FuelTracker.sampleAsync(this) { res ->
+        FuelTracker.sampleAsync(this) {
             if (isFinishing || isDestroyed) return@sampleAsync
             reload()
-            if (res == null) {
-                NuiToast.show(this, "未读到车辆油量数据", Toast.LENGTH_SHORT)
-            }
         }
     }
 
@@ -1013,4 +1177,9 @@ class FuelAnalysisActivity : AppCompatActivity() {
 
     private fun fmtShortDate(ms: Long): String =
         SimpleDateFormat("M/d", Locale.CHINA).format(java.util.Date(ms))
+
+    companion object {
+        private const val STATE_RIGHT_TAB = "fuel_right_tab"
+        private const val STATE_SCROLL_Y = "fuel_scroll_y"
+    }
 }

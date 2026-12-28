@@ -66,6 +66,8 @@ object VoiceCommandFallback {
                 CarProps.armSummerMode(app)
                 NuiToast.show(app, "夏天模式已开启：下次锁车四窗留缝（仅一次）", Toast.LENGTH_LONG)
             }
+            is VoiceCommand.MusicSearch -> VoiceMusicSearch.search(app, command.query)
+            is VoiceCommand.MusicPlay -> VoiceMusicSearch.playIfNotPlaying(app)
         }
     }
 

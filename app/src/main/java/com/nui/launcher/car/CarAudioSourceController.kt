@@ -59,6 +59,25 @@ object CarAudioSourceController {
         switchToMyMusic(appCtx, "首次播放音乐")
     }
 
+    /**
+     * 语音点歌等场景：主动切一次到「我的音乐」音频源（即使当前已是我的音乐也会发一次，
+     * 用于对抗车机自带语音助手同时拉起自带 QQ 音乐抢占音频源）。
+     */
+    /**
+     * 语音点歌会自行在延迟后主动切音频源，先接管“首次播放前检查”，
+     * 避免酷我搜索刚起播时这里抢先切一次，随后又被自带 QQ 音乐抢回去。
+     */
+    fun suppressFirstPlayCheck() {
+        firstPlaySourceChecked.set(true)
+    }
+
+    fun forceSwitchToMyMusic(ctx: Context, reason: String) {
+        // 已主动切过，后续“首次播放前检查”不再重复切换
+        firstPlaySourceChecked.set(true)
+        val appCtx = ctx.applicationContext
+        executor.execute { switchToMyMusic(appCtx, reason) }
+    }
+
     @Synchronized
     private fun switchToCarPlay(ctx: Context) {
         val ok = CarProps.setAudioSource(ctx, LAS_CARLIFE_MEDIA)

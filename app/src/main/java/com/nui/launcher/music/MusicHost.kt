@@ -2434,6 +2434,11 @@ class MusicHost(
         private const val SEEK_ALIGN_TOLERANCE_MS = 5_000L
         const val DEFAULT_LYRIC_BG_ALPHA = 20
 
+        /** 读取当前绑定的音乐 App 包名（未绑定返回 null） */
+        fun boundPackage(context: Context): String? =
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString(KEY_APP, null)
+
         /** 读取音乐外观，默认经典 */
         fun musicStyle(context: Context): MusicStyle =
             if (context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

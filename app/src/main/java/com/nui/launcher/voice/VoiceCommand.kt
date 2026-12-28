@@ -28,6 +28,12 @@ sealed interface VoiceCommand {
 
     /** 夏天模式：下一次锁车四窗精确留一条最小缝隙（一次性） */
     data object SummerMode : VoiceCommand
+
+    /** 点歌：把“我想听/我要听/播放”后面的文字交给绑定的音乐 App 搜索 */
+    data class MusicSearch(val query: String) : VoiceCommand
+
+    /** 泛化听歌（如“我要听歌”“播放音乐”）：未在播放时让绑定的音乐 App 开始播放 */
+    data object MusicPlay : VoiceCommand
 }
 
 /**
@@ -46,7 +52,13 @@ object VoiceCommandParser {
     private val STOP_NAVI_KEYS = listOf("结束导航", "关闭导航")
     private val NAV_KEYS = listOf("导航到", "导航去", "导航至", "导航回")
     private val OPEN_KEYS = listOf("打开", "启动", "运行")
+    private val MUSIC_KEYS = listOf(
+        "我想听", "我要听", "我想放", "我要放", "播放", "播一首",
+        "来一首", "放一首", "来首", "放首",
+    )
     private val SUMMER_MODE_KEYS = listOf("打开夏天模式", "开启夏天模式", "启动夏天模式")
+    /** 没有具体搜索内容的泛化说法，不交给酷我搜成一首叫“歌/音乐”的歌 */
+    private val GENERIC_MUSIC_QUERIES = setOf("歌", "歌曲", "音乐", "首歌", "一首歌", "听歌", "点歌")
 
     /**
      * 车身控制类说法：这些由车机语音助手自己执行（车窗/座椅/空调/灯光…），
@@ -60,8 +72,54 @@ object VoiceCommandParser {
         "方向盘", "档位", "手刹", "巡航", "泊车", "喇叭", "童锁", "阅读",
     )
 
-    /** 语音界面的提示语标记：含这些词的整句丢弃 */
-    private val HINT_MARKS = listOf("你可以说", "您可以说", "你可以试试", "您可以说", "例如", "比如说", "试试说")
+    /**
+     * 语音界面的提示语标记：含这些词的整句丢弃。
+     * 原有：你可以说/您可以说/你可以试试/例如/比如说/试试说；
+     * 本次按原车 DuerOS 资源补充：
+     *  - item_conversation_nlp_guide.xml：「您可以这样问我：」
+     *  - arrays.xml screenTips：「您可以问小度：」
+     */
+    private val HINT_MARKS = listOf(
+        "你可以说", "您可以说", "你可以试试", "例如", "比如说", "试试说",
+        "您可以这样问我", "您可以问小度",
+    )
+
+    /**
+     * 帮助提示里跟听歌/放音相关的示例指令黑名单。
+     *
+     * 只在当前整屏快照带提示语标记时才过滤（见 [stripHints]）：
+     * 语音助手停留时会把「我要听刘德华的歌」「播放蓝牙音乐」「我要听歌」当成帮助文案显示，
+     * 这些句子现在会被听歌关键字匹配，变成自动搜歌/放歌；但用户自己真的说「我要听歌」时不能拦。
+     */
+    private val MUSIC_HINT_BLACKLIST = listOf(
+        // dialog_main.xml / screenTips / item_conversation_nlp_guide.xml
+        "我要听歌",
+        "播放音乐",
+        "播放蓝牙音乐",
+        "我要听刘德华的歌",
+        // strings.xml help_music_content
+        "我要听李荣浩的歌",
+        "我要听几个你",
+        "我要听张磊的南山南",
+        // arrays.xml help_child_text_cn7c / help_group_text
+        "播放usb音乐",
+        "播放qq音乐",
+        "播放我的收藏",
+        "播放推荐歌单",
+        "我想听xxx",
+        "播放xxx",
+        "我想听我的歌单",
+        "我想听车载歌单",
+        "我想听最近的播放列表",
+        "我想听qq音乐",
+        "我想听相声评书",
+        "我要听广播",
+        "我要听fm",
+        "我要听am",
+        "我要听xx新闻",
+        "播放xx新闻",
+        "搜索xx新闻",
+    )
 
     /**
      * 演示地名黑名单。
@@ -89,6 +147,14 @@ object VoiceCommandParser {
         findKeyword(text, OPEN_KEYS)?.let { (index, key) ->
             val name = trimTail(text.substring(index + key.length))
             if (name.isNotEmpty() && !isCarControl(name)) return VoiceCommand.OpenApp(name)
+        }
+        findKeyword(text, MUSIC_KEYS)?.let { (index, key) ->
+            val query = trimTail(text.substring(index + key.length))
+            if (query.isEmpty() || query in GENERIC_MUSIC_QUERIES) {
+                if (!isCarControl(query)) return VoiceCommand.MusicPlay
+            } else if (!isCarControl(query)) {
+                return VoiceCommand.MusicSearch(query)
+            }
         }
         return null
     }
@@ -150,15 +216,25 @@ object VoiceCommandParser {
     /** 按句去掉提示语，并把换行/空白压掉，方便做 indexOf */
     private fun stripHints(raw: String): String {
         val sb = StringBuilder()
+        // 整屏里出现"您可以说/您可以这样问我"等提示标记时，同一屏里的帮助示例句也按提示处理；
+        // 用户单独说"我要听歌"不会带这些标记，因此不会误拦截真实指令。
+        val hintContext = HINT_MARKS.any { raw.contains(it) }
         raw.split('\n', '。', '！', '？', '；').forEach { seg ->
             val s = seg.trim()
             if (s.isEmpty()) return@forEach
             if (HINT_MARKS.any { s.contains(it) }) return@forEach
+            if (hintContext && isMusicHintLine(s)) return@forEach
             if (sb.isNotEmpty()) sb.append('\n')
             sb.append(s)
         }
         // 保留换行给"导航到北京\n结果"这种情况做截断，去掉其余空白
         return sb.toString().replace(Regex("[ \\t\\u00A0\\u3000]+"), " ").trim()
+    }
+
+    /** 帮助提示里的听歌示例句（只在提示语上下文中调用） */
+    private fun isMusicHintLine(line: String): Boolean {
+        val s = line.trim { it in TAIL_PUNCT }
+        return MUSIC_HINT_BLACKLIST.any { s.contains(it, ignoreCase = true) }
     }
 
     /** 去掉尾部的标点、语气词，以及换行之后的其它行（界面上常常还有别的文案） */

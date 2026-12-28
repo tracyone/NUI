@@ -63,6 +63,17 @@ class VoiceAssistService : AccessibilityService() {
         private const val CARPLAY_DOCK_HIDE_DWELL_MS = 320L
         /** 两次隐藏 Dock 的最短间隔，防止窗口事件抖动导致反复抢焦点 */
         private const val CARPLAY_DOCK_HIDE_COOLDOWN_MS = 800L
+        /**
+         * 车机语音助手（百度 CoDriver）的帮助/提示控件 id。
+         * 这些控件只放演示文案（如「我要听刘德华的歌」「我要听歌」），不是用户说的指令；
+         * 必须在采集阶段跳过，否则会被听歌/导航解析误当成真实指令执行。
+         */
+        private val VOICE_HINT_VIEW_IDS = setOf(
+            "tipsMessage",          // dialog_main 随机帮助提示
+            "guide_title", "guide_text_one", "guide_text_two", // item_conversation_nlp_guide
+            "help_title", "child_text", "group_text", "group_text_two", // activity_help
+            "cmd_tip", "tipTitle", "tvTips", // layout_command_tips / dialog_tips
+        )
         /** 只隐藏导航栏/Dock（不改变内容区），同时保持状态栏全屏避免顶部状态栏闪一下 */
         @Suppress("DEPRECATION")
         private val CARPLAY_IMMERSIVE_FLAGS =
@@ -464,6 +475,12 @@ class VoiceAssistService : AccessibilityService() {
         } else if (cmd is VoiceCommand.OpenLauncherSettings) {
             // 收起语音窗口，露出 NUI 的桌面设置弹窗
             closeVoiceWindowSoon()
+        } else if ((cmd is VoiceCommand.MusicSearch || cmd is VoiceCommand.MusicPlay) &&
+            VoiceMusicSearch.canHandle(this)
+        ) {
+            // 绑定的是酷我：收起语音窗口，露出酷我界面；
+            // 未绑定/绑定其他音乐 App 时什么都不做，也不关语音窗口。
+            closeVoiceWindowSoon()
         }
     }
 
@@ -482,6 +499,8 @@ class VoiceAssistService : AccessibilityService() {
 
     private fun collectNode(node: AccessibilityNodeInfo, sb: StringBuilder, depth: Int) {
         if (depth > 8 || sb.length > 2000) return
+        val viewId = node.viewIdResourceName?.substringAfterLast('/')
+        if (viewId != null && viewId in VOICE_HINT_VIEW_IDS) return
         if (!node.isClickable) {
             val text = node.text?.toString()
             if (!text.isNullOrBlank()) sb.append(text).append('\n')

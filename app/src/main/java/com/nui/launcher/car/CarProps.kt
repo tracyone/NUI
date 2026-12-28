@@ -883,27 +883,59 @@ object CarProps {
         }
     }
 
+    /** 车机属性单次读取结果（带失败原因，供油耗页等无 adb 场景直接在 UI 展示） */
+    data class PropReadResult(val value: Float?, val error: String?)
+
     /** 静默读取 float 车机属性（油量/油箱容量/里程等标准属性）：失败只返回 null，不污染 lastError */
-    fun readFloatProperty(ctx: Context, prop: Int, area: Int): Float? {
+    fun readFloatProperty(ctx: Context, prop: Int, area: Int): Float? = readFloatPropertyDetailed(ctx, prop, area).value
+
+    /** 读取 float 车机属性并保留具体失败原因 */
+    fun readFloatPropertyDetailed(ctx: Context, prop: Int, area: Int): PropReadResult {
         return try {
-            val pm = propertyManager(ctx) ?: return null
+            val pm = propertyManager(ctx) ?: return PropReadResult(null, "车机属性服务未连接：${lastError ?: "未知原因"}")
             val m = pm.javaClass.getMethod(
                 "getFloatProperty", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType
             )
-            (m.invoke(pm, prop, area) as? Number)?.toFloat()?.takeIf { it.isFinite() }
-        } catch (_: Throwable) {
-            null
+            val raw = m.invoke(pm, prop, area)
+            val v = (raw as? Number)?.toFloat()
+            when {
+                v == null -> PropReadResult(null, "属性 0x${Integer.toHexString(prop)} 返回空值")
+                !v.isFinite() -> PropReadResult(null, "属性 0x${Integer.toHexString(prop)} 返回非法值：$v")
+                else -> PropReadResult(v, null)
+            }
+        } catch (t: Throwable) {
+            PropReadResult(null, "getFloatProperty(0x${Integer.toHexString(prop)}) 失败：${rootCause(t)}")
         }
     }
 
     /** 静默读取 int 车机属性（续航/油量兜底等）：失败只返回 null，不污染 lastError */
-    fun readIntProperty(ctx: Context, prop: Int, area: Int): Int? {
+    fun readIntProperty(ctx: Context, prop: Int, area: Int): Int? = readIntPropertyDetailed(ctx, prop, area).value?.toInt()
+
+    /** 读取 int 车机属性并保留具体失败原因 */
+    fun readIntPropertyDetailed(ctx: Context, prop: Int, area: Int): PropReadResult {
         return try {
-            val pm = propertyManager(ctx) ?: return null
+            val pm = propertyManager(ctx) ?: return PropReadResult(null, "车机属性服务未连接：${lastError ?: "未知原因"}")
             val m = pm.javaClass.getMethod(
                 "getIntProperty", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType
             )
-            (m.invoke(pm, prop, area) as? Number)?.toInt()
+            val raw = m.invoke(pm, prop, area)
+            val v = (raw as? Number)?.toFloat()
+            if (v == null) PropReadResult(null, "属性 0x${Integer.toHexString(prop)} 返回空值")
+            else PropReadResult(v, null)
+        } catch (t: Throwable) {
+            PropReadResult(null, "getIntProperty(0x${Integer.toHexString(prop)}) 失败：${rootCause(t)}")
+        }
+    }
+
+    /** 查询当前调用方可见的 CarProperty 配置 ID 列表（受权限过滤）；失败返回 null */
+    fun propertyIds(ctx: Context): List<Int>? {
+        return try {
+            val pm = propertyManager(ctx) ?: return null
+            val rawList = pm.javaClass.getMethod("getPropertyList").invoke(pm) as? List<*> ?: return null
+            rawList.mapNotNull { cfg ->
+                if (cfg == null) null
+                else (cfg.javaClass.getMethod("getPropertyId").invoke(cfg) as? Number)?.toInt()
+            }
         } catch (_: Throwable) {
             null
         }

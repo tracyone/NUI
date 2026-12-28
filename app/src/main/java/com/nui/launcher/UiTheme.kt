@@ -31,6 +31,7 @@ object UiTheme {
     const val DEFAULT_MUSIC_AUTO_LAUNCH_DELAY_SEC = 100
     const val DEFAULT_MUSIC_AUTO_RETURN_DELAY_SEC = 105
     private const val KEY_UI_DPI = "ui_dpi"
+    private const val KEY_FUEL_UI_SCALE = "fuel_ui_scale"
     private const val KEY_AUTO_MINUS = "auto_minus"
     private const val KEY_AUTO_MINUS_MINUTES = "auto_minus_minutes" // 旧：分钟存储（兼容读取迁移）
     private const val KEY_AUTO_MINUS_SECONDS = "auto_minus_seconds" // 新：秒存储，支持 30 秒起步
@@ -111,6 +112,26 @@ object UiTheme {
         val config = Configuration(base.resources.configuration)
         config.densityDpi = dpi
         return base.createConfigurationContext(config)
+    }
+
+    /** 油耗分析页独立缩放（仅影响油耗页，1.0=跟随全局界面 DPI） */
+    fun fuelUiScale(ctx: Context): Float =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getFloat(KEY_FUEL_UI_SCALE, 1f).coerceIn(0.40f, 2.00f)
+
+    fun setFuelUiScale(ctx: Context, scale: Float) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putFloat(KEY_FUEL_UI_SCALE, scale.coerceIn(0.40f, 2.00f)).apply()
+    }
+
+    /** 在全局 UI DPI 的基础上再叠加油耗页自己的缩放比例，不影响其他界面 */
+    fun overrideFuelUiScale(base: Context): Context {
+        val uiBase = overrideUiDpi(base)
+        val scale = fuelUiScale(uiBase)
+        if (kotlin.math.abs(scale - 1f) < 0.001f) return uiBase
+        val config = Configuration(uiBase.resources.configuration)
+        config.densityDpi = (config.densityDpi * scale).toInt().coerceAtLeast(40)
+        return uiBase.createConfigurationContext(config)
     }
 
     /**
