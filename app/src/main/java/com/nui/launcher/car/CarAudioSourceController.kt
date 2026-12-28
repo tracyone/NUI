@@ -23,7 +23,8 @@ object CarAudioSourceController {
     private const val ACTION_MODE_CHANGE_MY_MUSIC =
         "com.humaxdigital.automotive.ACTION_MODE_CHANGE_MY_MUSIC"
 
-    private const val LAS_USB = 3
+    const val LAS_UNKNOWN = 0
+    const val LAS_USB = 3
     private const val LAS_CARLIFE_MEDIA = 8
 
     /** 串行执行，避免快速进出 CarPlay 时音频路由和广播乱序 */
@@ -76,6 +77,25 @@ object CarAudioSourceController {
         firstPlaySourceChecked.set(true)
         val appCtx = ctx.applicationContext
         executor.execute { switchToMyMusic(appCtx, reason) }
+    }
+
+    /**
+     * 按键映射暂停/播放专用：关闭所有音频源。
+     * 原厂 CarAudioServiceEx.setCurrentAudioMode(0) -> selectOutputSource=LAS_UNKNOWN；
+     * 原厂无有效主音源启动时同样调用 setCurrentAudioMode(0)。
+     * HAL audio.primary.tcc803x.so 对 selectOutputSource=LAS_UNKNOWN 会走 releaseOutputSource。
+     */
+    fun silenceOutput(ctx: Context): Boolean {
+        val ok = CarProps.setAudioSource(ctx, LAS_UNKNOWN)
+        Log.i(TAG, "关闭音频源：LAS_UNKNOWN($LAS_UNKNOWN) ok=$ok")
+        return ok
+    }
+
+    /** 按键映射暂停/播放专用：恢复到暂停前记录的 LAS 音频源 */
+    fun restorePausedSource(ctx: Context, las: Int): Boolean {
+        val ok = CarProps.setAudioSource(ctx, las)
+        Log.i(TAG, "恢复音频源 LAS=$las ok=$ok")
+        return ok
     }
 
     @Synchronized

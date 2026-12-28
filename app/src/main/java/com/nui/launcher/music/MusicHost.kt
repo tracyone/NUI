@@ -1616,6 +1616,44 @@ class MusicHost(
         }
     }
 
+    /** 仅按键映射 ACTION_MUSIC_TOGGLE 专用：当前是否存在音乐会话（播放或暂停） */
+    fun hasSessionForKeyMap(): Boolean = currentController != null
+
+    /** 仅按键映射 ACTION_MUSIC_TOGGLE 专用：当前音乐是否正在播放 */
+    fun isPlayingForKeyMap(): Boolean =
+        currentController?.let { isPlaying(it.playbackState) } == true
+
+    /**
+     * 仅按键映射 ACTION_MUSIC_TOGGLE 专用：暂停当前音乐并阻止自动恢复。
+     * 与普通暂停/播放按钮分开，不在这里切换音频源，也不处理无会话时拉起 App。
+     */
+    fun pauseForKeyMap(): Boolean {
+        val c = currentController ?: return false
+        if (!isPlaying(c.playbackState)) return false
+        userPause()
+        runCatching { c.transportControls.pause() }
+        Log.i(TAG, "按键映射暂停播放：暂停音乐 ${c.packageName}")
+        return true
+    }
+
+    /**
+     * 仅按键映射 ACTION_MUSIC_TOGGLE 专用：播放绑定音乐。
+     * 已有会话则恢复播放（即使当前已是播放态也不会反向暂停），无会话则拉起绑定音乐 App。
+     */
+    fun playBoundForKeyMap() {
+        val c = currentController
+        prepareAudioSourceForFirstPlay()
+        if (c == null) {
+            if (hasPermission) launchPreferredApp() else requestPermission()
+            Log.i(TAG, "按键映射暂停播放：无会话，拉起绑定音乐")
+            return
+        }
+        userPaused = false
+        cancelAllAuto()
+        runCatching { c.transportControls.play() }
+        Log.i(TAG, "按键映射暂停播放：播放绑定音乐 ${c.packageName}")
+    }
+
     /** 首次尝试在 NUI 播放音乐前检查/切换到“我的音乐”音频源（进程内只执行一次） */
     private fun prepareAudioSourceForFirstPlay() {
         runCatching { CarAudioSourceController.ensureMyMusicSourceOnFirstPlay(context.applicationContext) }

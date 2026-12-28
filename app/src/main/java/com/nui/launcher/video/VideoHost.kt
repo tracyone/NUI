@@ -424,6 +424,13 @@ class VideoHost(
         surface = null
     }
 
+    /** 仅按键映射 ACTION_MUSIC_TOGGLE 专用：当前视频是否处于播放/准备播放状态 */
+    fun isPlayingForKeyMap(): Boolean {
+        if (currentPath == null) return false
+        val mp = mediaPlayer
+        return (prepared && mp?.isPlaying == true) || wantPlaying
+    }
+
     /** 是否正在播放视频（宿主据此协调与音乐窗口的互斥）。 */
     fun isActive(): Boolean = currentPath != null
 

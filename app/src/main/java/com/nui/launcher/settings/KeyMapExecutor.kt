@@ -26,9 +26,9 @@ object KeyMapExecutor {
                 if (video != null && video.isActive()) video.next() else music?.next()
             KeyMapConfig.ACTION_MUSIC_PREV ->
                 if (video != null && video.isActive()) video.prev() else music?.prev()
-            // 暂停/播放：视频播放中优先控视频；音乐有会话则切状态，无会话则拉起绑定音乐
+            // 暂停/播放：按键映射专用逻辑（普通暂停/播放为其中子集，另加录制/关闭/恢复音频源）
             KeyMapConfig.ACTION_MUSIC_TOGGLE ->
-                if (video != null && video.isActive()) video.togglePlay() else music?.onPlayPressed()
+                KeyMapMusicToggle.toggle(context, music, video)
             KeyMapConfig.ACTION_NAV_HOME -> nav?.naviHome()
             KeyMapConfig.ACTION_NAV_COMPANY -> nav?.naviCompany()
             // 空调：面板在前台就关，否则拉起（关不掉时会提示需要无障碍服务）

@@ -312,6 +312,8 @@ object CarProps {
      * 切换当前音频通道（LAS）。
      * 原厂 CarAudioServiceEx.setCurrentAudioMode 会执行 selectOutputSource=LAS_* 并更新 audio.current.source；
      * 它不拉起 App、不抢音频焦点，只负责音频路由，调用方需要配合 MyMusic 的 MODE_CHANGE 广播或 CarPlay 自身音频。
+     * las=0 时原厂 sourceToString(0)="LAS_UNKNOWN"，对应 selectOutputSource=LAS_UNKNOWN；
+     * 原厂无有效主音源时也调用 setCurrentAudioMode(0)，HAL 会释放输出通道，可作为“关闭所有音频源”。
      */
     fun setAudioSource(ctx: Context, las: Int): Boolean {
         val svc = manager(ctx, AUDIO) ?: return false
