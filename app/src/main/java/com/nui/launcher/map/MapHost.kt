@@ -265,6 +265,13 @@ class MapHost(
      *  引起布局变化时 refreshFloat 又把浮窗拉回来） */
     private var floatEnabled = false
 
+    /** NUI 宿主（Launcher Activity）是否在前台；onPause/onResume 维护 */
+    private var hostResumed = false
+
+    /** 原厂摄像头（左右转向盲区）画面是否正在显示：显示期间把高德浮窗临时挪到屏幕右侧 1/3，
+     *  避免遮住原厂摄像头左侧 2/3 的画面；NUI 退后台时也保持该浮窗，直到摄像头关闭。 */
+    private var cameraOverlayActive = false
+
     /** 高德浮窗当前是否已由我们发出 showmap 且未被 closeFloat 关闭 */
     private var floatBroadcastShown = false
 
@@ -310,6 +317,10 @@ class MapHost(
             v.removeOnLayoutChangeListener(this)
             v.removeCallbacks(refreshFloatRunnable)
             if (!floatEnabled) return
+            if (cameraOverlayActive) {
+                sendCameraOverlayNow()
+                return
+            }
             // 动画期布局变化属过渡，几何不可信：等 IDLE 后的 refreshFloat 重新取数
             if (!primeCache()) return
             showFloat()
@@ -319,6 +330,10 @@ class MapHost(
     private val refreshFloatRunnable: Runnable = Runnable {
         mapPanel.removeOnLayoutChangeListener(refreshFloatLayoutListener)
         if (!floatEnabled) return@Runnable
+        if (cameraOverlayActive) {
+            sendCameraOverlayNow()
+            return@Runnable
+        }
         if (!primeCache()) return@Runnable
         showFloat()
     }
@@ -412,11 +427,12 @@ class MapHost(
         if (value) {
             Log.d(TAG, "setSuppressed(true): close float/divider, cancel auto launch")
             cancelAutoReturnHome()
-            closeFloat()
+            closeFloat(force = true)
             setDividerVisible(false)
             removeCornerMask()
         } else {
             Log.d(TAG, "setSuppressed(false)")
+            if (cameraOverlayActive) sendCameraOverlayNow(force = true)
             if (autoLaunchWanted && !autoLaunched) {
                 autoLaunched = true
                 scheduleLaunchAndReturnHome()
@@ -541,6 +557,9 @@ class MapHost(
             MapSource.Type.EXTERNAL -> renderExternal(source)
             MapSource.Type.EXTERNAL_FLOAT -> renderFloat(source)
         }
+        if (cameraOverlayActive && source.type == MapSource.Type.EXTERNAL_FLOAT) {
+            sendCameraOverlayNow(force = true)
+        }
         // 数据源变化会影响是否需要圆角遮罩（只有外部浮窗需要）
         refreshCornerMask()
     }
@@ -610,6 +629,10 @@ class MapHost(
         if (suppressed || source.floatShowAction == null) return
         container.post {
             if (suppressed) return@post
+            if (cameraOverlayActive) {
+                sendCameraOverlayNow(force = true)
+                return@post
+            }
             primeCache()
             sendFloatBroadcast(source.floatShowAction)
         }
@@ -659,11 +682,25 @@ class MapHost(
         // 注意不要内缩：开关浮窗像素对比实测浮窗右缘外壁纸亮度与无浮窗时完全一致，
         // 高德浮窗并无深色边/投影；浅色模式下的竖向阴影来自分割条热区黑底（已改透明）。
         val inset = floatInsetPx
-        val bx = x - inset
-        val by = y - inset
-        val bw = w + inset
-        val bh = h + inset
-        val pkg = current?.packageName
+        return sendBoundsBroadcast(
+            action,
+            x - inset, y - inset, w + inset, h + inset,
+            current?.packageName,
+            force,
+        )
+    }
+
+    /** 按屏幕坐标（x1,y1,x2,y2）发送高德 showmap 广播；正常悬浮地图与摄像头联动共用去重逻辑。 */
+    private fun sendBoundsBroadcast(
+        action: String?,
+        bx: Int,
+        by: Int,
+        bw: Int,
+        bh: Int,
+        pkg: String?,
+        force: Boolean,
+    ): Boolean {
+        if (action == null) return false
         val now = android.os.SystemClock.elapsedRealtime()
         val unchanged = floatBroadcastShown && bx == lastShowX && by == lastShowY &&
             bw == lastShowW && bh == lastShowH && pkg == lastShowPkg
@@ -712,12 +749,57 @@ class MapHost(
         return sent
     }
 
+    /** 原厂摄像头画面（左右转向盲区）显隐：显示期间把高德悬浮窗临时挪到屏幕右侧 1/3，
+     *  让出左侧 2/3 给原厂摄像头；关闭后按原几何恢复。 */
+    fun setCameraOverlay(active: Boolean) {
+        if (cameraOverlayActive == active) return
+        cameraOverlayActive = active
+        cancelQueuedShow()
+        if (active) {
+            Log.i(TAG, "camera overlay: move float map to right 1/3")
+            sendCameraOverlayNow(force = true)
+        } else {
+            Log.i(TAG, "camera overlay: restore normal float geometry")
+            if (hostResumed && floatEnabled && !suppressed) {
+                showFloat(force = true)
+            } else {
+                // NUI 不在前台：不能把正常悬浮地图留在其它 App / 摄像头画面上
+                closeFloat(force = true)
+            }
+        }
+    }
+
+    private fun sendCameraOverlayNow(force: Boolean = false) {
+        if (!cameraOverlayActive || suppressed) return
+        val src = current?.takeIf { it.type == MapSource.Type.EXTERNAL_FLOAT } ?: return
+        val w = realScreenW
+        val h = realScreenH
+        val third = w / 3
+        val left = w - third
+        val sent = sendBoundsBroadcast(
+            src.floatShowAction,
+            left, 0, w, h,
+            current?.packageName,
+            force,
+        )
+        if (sent) {
+            Log.i(TAG, "camera overlay showmap: x=$left y=0 w=$w h=$h (right 1/3)")
+        }
+    }
+
     /** 悬浮地图几何（边界格式 x1,y1,x2,y2），未显示过返回 null */
     fun floatBounds(): IntArray? =
         if (cachedX < 0 || cachedW <= cachedX || cachedH <= cachedY) null
         else intArrayOf(cachedX, cachedY, cachedW, cachedH)
 
-    fun closeFloat() {
+    fun closeFloat(force: Boolean = false) {
+        // 摄像头画面期间 NUI 会退后台触发 onPause → closeFloat；此时必须保留右侧 1/3 地图浮窗，
+        // 只清掉“正常桌面浮窗允许显示”标记，不向高德发 closemap。
+        if (cameraOverlayActive && !force) {
+            floatEnabled = false
+            cancelQueuedShow()
+            return
+        }
         floatEnabled = false
         floatBroadcastShown = false
         cancelQueuedShow()
@@ -738,6 +820,10 @@ class MapHost(
         val forced = showForced
         showForced = false
         if (!floatEnabled || suppressed) return@Runnable
+        if (cameraOverlayActive) {
+            sendCameraOverlayNow(force = forced)
+            return@Runnable
+        }
         val src = current?.takeIf { it.type == MapSource.Type.EXTERNAL_FLOAT } ?: return@Runnable
         // 页面还在滚动：几何不可信，推迟到静止后再发（避免浮窗落到过渡位置 + 多建一次窗口）
         if (!primeCache()) {
@@ -777,6 +863,7 @@ class MapHost(
     }
 
     fun onResume() {
+        hostResumed = true
         mapView?.onResume()
     }
 
@@ -801,6 +888,7 @@ class MapHost(
 
     fun onPause() {
         Log.d(TAG, "onPause: close float")
+        hostResumed = false
         mapView?.onPause()
         closeFloat()
         // 分割条是独立悬浮窗（TYPE_APPLICATION_OVERLAY），Activity 退到后台不会自动消失。
@@ -810,6 +898,7 @@ class MapHost(
 
     fun onDestroy() {
         Log.d(TAG, "onDestroy")
+        cameraOverlayActive = false
         clearAutoLaunch()
         autoReturnToken?.let { AutoReturn.cancel(it) }
         autoReturnToken = null
@@ -821,7 +910,7 @@ class MapHost(
     }
 
     private fun destroyMap() {
-        closeFloat()
+        closeFloat(force = true)
         mapView?.let { it.onDetach(); mapView = null }
     }
 
@@ -1384,7 +1473,7 @@ class MapHost(
     // 故分割条用独立的悬浮 overlay，z 序高于高德浮窗，常驻显示、可拖动。
 
     fun showDivider() {
-        if (suppressed) return
+        if (suppressed || cameraOverlayActive) return
         if (dividerShown && dividerOverlay != null) {
             // 已存在：仅更新位置（竖条在高德浮窗外，无需置顶）
             updateDividerPosition()
@@ -1405,7 +1494,8 @@ class MapHost(
      *  【性能】角窗(8个)走 alpha 切换免 remove/add IPC；竖条单窗 updateViewLayout 移到屏外
      *  （既隐藏又防触摸穿透到其它 App），仅 1 次 IPC，可接受。 */
     fun setDividerVisible(visible: Boolean) {
-        val show = visible && !suppressed
+        // 左右转向盲区期间不显示分割条和圆角遮罩，避免压在原厂摄像头画面上
+        val show = visible && !suppressed && !cameraOverlayActive
         setCornerMaskVisible(show)
         if (show) {
             if (dividerOverlay == null) {

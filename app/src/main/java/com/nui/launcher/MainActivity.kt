@@ -243,6 +243,8 @@ class MainActivity : AppCompatActivity() {
     private var navInfoHost: com.nui.launcher.nav.NavInfoHost? = null
     // 负一屏（最左页）view 引用
     private var minusVideo: VideoWallpaperView? = null
+    /** 左右转向盲区触发时，若当时在负一屏则暂停视频壁纸；盲区画面结束且仍停在负一屏时恢复 */
+    private var minusWallpaperPausedForCamera = false
     private var ivMinusWallpaper: ImageView? = null
     private var minusSong: TextView? = null
     private var minusProgressArea: View? = null
@@ -2359,6 +2361,13 @@ class MainActivity : AppCompatActivity() {
             if (gear == "P") runOnUiThread { onGearParked() }
         }
 
+        // 原厂摄像头事件：左右转向盲区时把高德悬浮地图临时挪到右侧 1/3
+        com.nui.launcher.car.CarTurnCamera.setListener(this) { signal ->
+            runOnUiThread { onCameraOverlaySignal(signal) }
+        }
+        // 预热 NUI 语音引擎，保证转向盲区“请看左边/右边”能立刻出声
+        NuiTts(applicationContext).warmUp()
+
         // 车机昼夜属性监听：跟随系统模式不依赖可能不更新的 Configuration.uiMode
         com.nui.launcher.car.CarNightMode.setListener(this) { _ ->
             if (UiTheme.mode(this) == UiTheme.Mode.SYSTEM) refreshForThemeChange()
@@ -2369,11 +2378,13 @@ class MainActivity : AppCompatActivity() {
             var autoCloseOk = false
             var voiceOk = false
             var nightOk = false
+            var turnCameraOk = false
             repeat(10) {
                 if (!autoCloseOk) autoCloseOk = CarProps.startAutoCloseWatcher(applicationContext)
                 if (!voiceOk) voiceOk = com.nui.launcher.car.CarStateVoice.start(applicationContext)
                 if (!nightOk) nightOk = com.nui.launcher.car.CarNightMode.start(applicationContext)
-                if (autoCloseOk && voiceOk && nightOk) return@Thread
+                if (!turnCameraOk) turnCameraOk = com.nui.launcher.car.CarTurnCamera.start(applicationContext)
+                if (autoCloseOk && voiceOk && nightOk && turnCameraOk) return@Thread
                 try { Thread.sleep(3000) } catch (_: InterruptedException) { return@Thread }
             }
         }.start()
@@ -2398,7 +2409,7 @@ class MainActivity : AppCompatActivity() {
         binding.viewPager.postDelayed({
             binding.viewPager.setCurrentItem(1, false)
             // setCurrentItem(false) 不触发 onPageSelected，兜底确保桌面页分割条显示
-            if (::mapHost.isInitialized) mapHost.setDividerVisible(true)
+            if (::mapHost.isInitialized && !isCameraOverlayActive()) mapHost.setDividerVisible(true)
         }, 300)
         binding.viewPager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
             override fun onPageScrolled(position: Int, positionOffset: Float, positionOffsetPixels: Int) {
@@ -2483,8 +2494,13 @@ class MainActivity : AppCompatActivity() {
                 if (position == 0) {
                     binding.viewPager.post {
                         if (!isDestroyed && !isFinishing && binding.viewPager.currentItem == 0) {
-                            // VIDEO 分支 setVideo→ensurePlaying 已确定性起播，无需再 resume（避免重复建播放器）
-                            if (::wallpaper.isInitialized) applyMinusWallpaper()
+                            // 转向盲区画面期间保持暂停，避免恢复动态壁纸抢占解码/影响摄像头画面
+                            if (com.nui.launcher.car.CarTurnCamera.currentSignal() != com.nui.launcher.car.CarTurnCamera.NONE) {
+                                minusVideo?.pause()
+                            } else {
+                                // VIDEO 分支 setVideo→ensurePlaying 已确定性起播，无需再 resume（避免重复建播放器）
+                                if (::wallpaper.isInitialized) applyMinusWallpaper()
+                            }
                         }
                     }
                 } else {
@@ -2972,6 +2988,11 @@ class MainActivity : AppCompatActivity() {
         AutoReturn.onHostResumed()
         // 车机 ACC 熄火再上电不一定杀 NUI 进程：回桌面超过 5 分钟补采一次油量
         com.nui.launcher.fuel.FuelTracker.onLauncherResume(applicationContext)
+        if (!com.nui.launcher.car.CarTurnCamera.isStarted()) {
+            Thread { com.nui.launcher.car.CarTurnCamera.start(applicationContext) }.start()
+        } else {
+            com.nui.launcher.car.CarTurnCamera.syncWithSettings(applicationContext)
+        }
         android.util.Log.d("NUI.Main", "onResume page=${binding.viewPager.currentItem} launchedExternal=$launchedExternalApp")
         startCarPlayPlaceholderWatch()
         maskHandler.removeCallbacks(cornerMaskWatchdog)
@@ -2991,7 +3012,9 @@ class MainActivity : AppCompatActivity() {
             // 语音助手还开着（例如指令已经执行、NUI 被拉回前台）或语音导航候选界面
             // 正在显示时，不要把浮窗又放回来盖住界面。
             val pickerShowing = ::navHost.isInitialized && navHost.isDestinationPickerActive()
-            if (binding.viewPager.currentItem == 1 && !mapHost.isSuspendedForVoice() && !pickerShowing) {
+            if (isCameraOverlayActive()) {
+                // 转向盲区仍在显示：保持右侧 1/3 地图，不按桌面布局恢复分割条/浮窗
+            } else if (binding.viewPager.currentItem == 1 && !mapHost.isSuspendedForVoice() && !pickerShowing) {
                 // 负一屏→桌面的平滑滚动刚开始（onResume 紧跟 onNewIntent）：不在此恢复浮窗，
                 // 交给 IDLE 后的统一落位；否则会用过渡坐标 showmap（浮窗漂到屏幕中部 + 卡顿）
                 if (!pendingDesktopFloatRestore) {
@@ -3005,7 +3028,8 @@ class MainActivity : AppCompatActivity() {
             // 兜底：IDLE 回调若因时序没执行（页面已静止但没收到 IDLE），800ms 后补一次恢复
             binding.root.postDelayed({
                 if (!isDestroyed && !isFinishing && ::mapHost.isInitialized &&
-                    binding.viewPager.currentItem == 1 && pagerIdle && pendingDesktopFloatRestore) {
+                    binding.viewPager.currentItem == 1 && pagerIdle && pendingDesktopFloatRestore &&
+                    !isCameraOverlayActive()) {
                     pendingDesktopFloatRestore = false
                     mapHost.setDividerVisible(true)
                     mapHost.resumeFloat()
@@ -3017,7 +3041,7 @@ class MainActivity : AppCompatActivity() {
             // 防止 onPageSelected 时序问题导致分割条卡在 -10000（移出屏幕）
             binding.root.postDelayed({
                 if (!isDestroyed && !isFinishing && ::mapHost.isInitialized &&
-                    binding.viewPager.currentItem == 1) {
+                    binding.viewPager.currentItem == 1 && !isCameraOverlayActive()) {
                     mapHost.setDividerVisible(true)
                 }
             }, 1000)
@@ -3059,10 +3083,12 @@ class MainActivity : AppCompatActivity() {
         // 播放器仍在解码但画面不合成（透出桌面壁纸，表现为"动态壁纸设置无效"）。强制重绑 surface 重启。
         if (::wallpaper.isInitialized &&
             binding.viewPager.currentItem == 0 &&
-            wallpaper.hasMinusVideo()
+            wallpaper.hasMinusVideo() &&
+            !isCameraOverlayActive()
         ) {
             binding.viewPager.post {
-                if (!isDestroyed && !isFinishing && binding.viewPager.currentItem == 0) {
+                if (!isDestroyed && !isFinishing && binding.viewPager.currentItem == 0 &&
+                    !isCameraOverlayActive()) {
                     minusVideo?.forceRestart()
                 }
             }
@@ -3119,6 +3145,7 @@ class MainActivity : AppCompatActivity() {
         CarPlaySession.removeListener(carPlaySessionListener)
         com.nui.launcher.car.CarStateVoice.setGearChangeListener(this, null)
         com.nui.launcher.car.CarNightMode.setListener(this, null)
+        com.nui.launcher.car.CarTurnCamera.setListener(this, null)
         VoiceAssistBus.removeListener(voiceAssistListener)
         VoiceAssistBus.removeCommandListener(voiceCommandListener)
         unregisterReceiver(amapDayNightReceiver)
@@ -3557,6 +3584,11 @@ class MainActivity : AppCompatActivity() {
         // CarPlay 已连接时先抑制地图浮窗/自动启动，桌面由 CarPlay 占位接管
         refreshCarPlayDesktopPlaceholder()
         mapHost.start(mapSources, autoLaunch = true)
+        // 初始化时原厂摄像头已经开着（如 NUI 进程在摄像头画面期间重启）：直接按当前状态应用右侧 1/3
+        val initCamSignal = com.nui.launcher.car.CarTurnCamera.currentSignal()
+        if (initCamSignal != com.nui.launcher.car.CarTurnCamera.NONE) {
+            onCameraOverlaySignal(initCamSignal)
+        }
         // 触摸分割条（独立悬浮窗，不走 Activity.dispatchTouchEvent）也要重置闲置计时
         mapHost.onDividerInteract = { onUserActive() }
         // 底部互换横条常驻，跟随分割条显隐（分割条在非桌面页/对话框/失焦时隐藏，横条同步隐藏）
@@ -3570,6 +3602,63 @@ class MainActivity : AppCompatActivity() {
         // 语音唤醒感知：无障碍服务在同一进程，通过总线路由到这里
         VoiceAssistBus.addListener(voiceAssistListener)
         VoiceAssistBus.addCommandListener(voiceCommandListener)
+    }
+
+    /** 当前是否正在显示原厂左右转向盲区画面（期间桌面浮窗/分割条/音乐浮窗保持相机布局，不按普通桌面恢复） */
+    private fun isCameraOverlayActive(): Boolean =
+        com.nui.launcher.car.CarTurnCamera.currentSignal() != com.nui.launcher.car.CarTurnCamera.NONE
+
+    /**
+     * 原厂左右转向盲区信号（0=关闭，1=左转，2=右转）：
+     * 显示期间把高德悬浮地图挪到屏幕右侧 1/3，让出左侧 2/3 给原厂摄像头；
+     * 若在播放音乐则暂停，若在负一屏则暂停动态视频壁纸，并用 NUI 语音引擎播报“请看左边/右边”。
+     * 盲区画面结束后恢复地图、音乐和壁纸。
+     */
+    private fun onCameraOverlaySignal(signal: Int) {
+        val active = signal != com.nui.launcher.car.CarTurnCamera.NONE
+        Log.i("NUI.Main", "camera overlay signal=$signal active=$active")
+        if (::mapHost.isInitialized) mapHost.setCameraOverlay(active)
+        if (active) {
+            if (::mapHost.isInitialized) mapHost.setDividerVisible(false)
+            if (::musicHost.isInitialized) {
+                musicHost.setMusicFloatVisible(false)
+                musicHost.pauseForCamera()
+            }
+            if (binding.viewPager.currentItem == 0) {
+                minusVideo?.pause()
+                minusWallpaperPausedForCamera = true
+            }
+            val phrase = when (signal) {
+                com.nui.launcher.car.CarTurnCamera.LEFT -> "请看左边"
+                com.nui.launcher.car.CarTurnCamera.RIGHT -> "请看右边"
+                else -> null
+            }
+            if (phrase != null) {
+                Log.i("NUI.Main", "camera overlay tts: $phrase")
+                NuiTts(applicationContext).speak(phrase)
+            }
+        } else {
+            if (::musicHost.isInitialized) musicHost.resumeAfterCamera()
+            if (minusWallpaperPausedForCamera) {
+                minusWallpaperPausedForCamera = false
+                if (activityResumed && binding.viewPager.currentItem == 0 &&
+                    ::wallpaper.isInitialized && wallpaper.hasMinusVideo()
+                ) {
+                    minusVideo?.ensurePlaying()
+                }
+            }
+            if (activityResumed && binding.viewPager.currentItem == 1 &&
+                ::mapHost.isInitialized && !mapHost.isSuppressed()
+            ) {
+                val pickerShowing = ::navHost.isInitialized && navHost.isDestinationPickerActive()
+                if (!pickerShowing && !mapHost.isSuspendedForVoice()) {
+                    mapHost.resumeFloat()
+                    mapHost.refreshFloat()
+                    mapHost.setDividerVisible(true)
+                    syncMusicFloat()
+                }
+            }
+        }
     }
 
     /**
@@ -3885,7 +3974,7 @@ class MainActivity : AppCompatActivity() {
         val onDesktop = binding.viewPager.currentItem == 1
         val panelVisible = desktopRightPanel?.visibility == View.VISIBLE
         val pickerShowing = ::navHost.isInitialized && navHost.isDestinationPickerActive()
-        val want = onDesktop && panelVisible && !pickerShowing
+        val want = onDesktop && panelVisible && !pickerShowing && !isCameraOverlayActive()
         // 翻页动画中右侧面板还在移动，这时取到的是过渡坐标（实测出现过
         // Rect(556,4-804,716) 这类屏幕中部的值）。此时重发 showmap 会让
         // 音乐浮窗瞬移到中间再跳回来 —— 这正是"切换时位置跳变"的成因。
@@ -3954,6 +4043,10 @@ class MainActivity : AppCompatActivity() {
         // 这时再把窗口 add 回来就会挂到对方全屏界面上 —— 必须只在前台且有焦点时才允许出现。
         if (!hasWindowFocus()) {
             cornerMaskLayer.detach()
+            return
+        }
+        if (isCameraOverlayActive()) {
+            cornerMaskLayer.setVisible(false)
             return
         }
         val onDesktop = binding.viewPager.currentItem == 1
@@ -4336,6 +4429,8 @@ class MainActivity : AppCompatActivity() {
         if (binding.viewPager.currentItem != 1 || !::mapHost.isInitialized) return
         // 语音助手窗口期间保持隐藏，语音结束后由 onVoiceAssistChanged 统一恢复
         if (mapHost.isSuspendedForVoice()) return
+        // 左右转向盲区期间保持相机布局（右侧 1/3 地图、无分割条/音乐浮窗）
+        if (isCameraOverlayActive()) return
         // 清掉 onResume 的挂起标记（本方法已在页面静止后执行）
         pendingDesktopFloatRestore = false
         // 先显示分割条（alpha=1 + 定位），再恢复浮窗并按新几何刷新
@@ -5145,8 +5240,8 @@ class MainActivity : AppCompatActivity() {
             window.decorView.postDelayed({
                 applySystemUi()
             }, 150)
-            // 焦点回到桌面窗口（对话框已关闭）且仍在桌面页时，恢复分割条
-            if (::mapHost.isInitialized && binding.viewPager.currentItem == 1) {
+            // 焦点回到桌面窗口（对话框已关闭）且仍在桌面页时，恢复分割条；转向盲区期间保持隐藏
+            if (::mapHost.isInitialized && binding.viewPager.currentItem == 1 && !isCameraOverlayActive()) {
                 mapHost.setDividerVisible(true)
             }
         } else {
