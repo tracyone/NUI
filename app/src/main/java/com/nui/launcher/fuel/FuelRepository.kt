@@ -6,10 +6,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.max
 
-/** 一次油量/里程读数，timeMs 为读取时刻（可由调试注入指定） */
+/** 一次油量/续航读数，timeMs 为读取时刻（可由调试注入指定） */
 data class FuelReading(
     val levelPct: Float,
-    val odometerKm: Float,
     val capacityL: Float,
     val rangeKm: Int? = null,
     val timeMs: Long = System.currentTimeMillis(),
@@ -23,10 +22,11 @@ data class RefuelRecord(
     val addedLiters: Float,
     val levelBeforePct: Float,
     val levelAfterPct: Float,
-    val odometerKm: Float,
+    /** 加油时的累计估算里程（km）：按续航下降差值累计，不是车机真实里程 */
+    val totalEstimatedKm: Float,
     val capacityL: Float,
     val rangeKm: Int? = null,
-    /** 距上一次加油行驶里程（km），首次记录为空 */
+    /** 距上一次加油估算行驶里程（km），首次记录为空 */
     val intervalKm: Float? = null,
     /** 上次加油后到本次加油前消耗的油量估算（L） */
     val intervalLiters: Float? = null,
@@ -41,7 +41,7 @@ data class FuelStats(
     val totalAddedLiters: Float = 0f,
     val avgLPer100: Float? = null,
     val latestLPer100: Float? = null,
-    /** 上次加油后已行驶里程 */
+    /** 上次加油后已行驶估算里程 */
     val sinceLastKm: Float? = null,
     /** 上次加油后估算已消耗油量 */
     val sinceLastLiters: Float? = null,
@@ -50,7 +50,8 @@ data class FuelStats(
 
 data class FuelSnapshot(
     val currentLevelPct: Float? = null,
-    val currentOdoKm: Float? = null,
+    /** 当前累计估算里程（km），由相邻两次续航差值累加 */
+    val currentEstimatedKm: Float? = null,
     val capacityL: Float = FuelRepository.DEFAULT_CAPACITY_L,
     val rangeKm: Int? = null,
     val sampledAt: Long = 0L,
@@ -72,12 +73,13 @@ data class ObserveResult(
  * 油耗统计仓库：完全自动，不需要用户记账。
  *
  * 判定思路：
- * - 每次启动/回到桌面读取油箱油量百分比与总里程，保存最近一次稳定油量；
+ * - 每次启动/回桌面/挂 P 档读取剩余油量与续航；车机读不到真实里程，
+ *   因此用相邻两次续航下降差值累加“估算行驶里程”；
  * - 静置期间油量只会缓慢下降，若某次读数比保存值明显升高（≥5L 或 ≥10%），
  *   先记为待确认；几秒后复读仍维持高位才正式记为一次加油，避免上下坡/油浮子晃动误判；
  * - 加油量 = 油量上升百分比 × 油箱容量（估算，界面标“约”）；
- * - 每笔记录保存里程；有新记录时，用“上次加油后油量 - 本次加油前油量”算区间耗油，
- *   用两次加油的里程差算区间里程与平均油耗 L/100km。
+ * - 每笔记录保存累计估算里程；有新记录时，用“上次加油后油量 - 本次加油前油量”算区间耗油，
+ *   用两次加油的累计估算里程差算区间里程与平均油耗 L/100km。
  */
 object FuelRepository {
     const val DEFAULT_CAPACITY_L = 47f
@@ -87,12 +89,11 @@ object FuelRepository {
     private const val PREFS = "nui_fuel_stats"
     private const val KEY_RECORDS = "records"
     private const val KEY_LEVEL = "level_pct"
-    private const val KEY_ODO = "odo_km"
+    private const val KEY_DISTANCE = "estimated_distance_km"
     private const val KEY_CAPACITY = "capacity_l"
     private const val KEY_RANGE = "range_km"
     private const val KEY_SAMPLED_AT = "sampled_at"
     private const val KEY_PENDING_LEVEL = "pending_level_pct"
-    private const val KEY_PENDING_ODO = "pending_odo_km"
     private const val KEY_PENDING_AT = "pending_at"
     private const val KEY_FULL_RANGE_KM = "full_range_km"
 
@@ -117,24 +118,27 @@ object FuelRepository {
         if (!level.isFinite() || level < 0f || level > 100f) {
             return ObserveResult(ObserveResult.Action.IGNORED)
         }
-        val storedCapacity = sp.getFloat(KEY_CAPACITY, 0f).takeIf { it in 15f..120f }
         val capacity = reading.capacityL
-            .takeIf { it.isFinite() && it in 15f..120f } ?: storedCapacity ?: DEFAULT_CAPACITY_L
-        val lastOdo = sp.getFloat(KEY_ODO, 0f)
-        val odo = reading.odometerKm
-            .takeIf { it.isFinite() && it > 0f } ?: lastOdo
-        val range = reading.rangeKm
+            .takeIf { it.isFinite() && it in 15f..120f }
+            ?: sp.getFloat(KEY_CAPACITY, 0f).takeIf { it in 15f..120f }
+            ?: DEFAULT_CAPACITY_L
+        val range = reading.rangeKm?.takeIf { it in 1..2500 }
         val time = if (reading.timeMs > 0L) reading.timeMs else System.currentTimeMillis()
+
+        val storedDistance = sp.getFloat(KEY_DISTANCE, 0f).takeIf { it.isFinite() && it >= 0f } ?: 0f
+        val lastRange = if (sp.contains(KEY_RANGE)) sp.getInt(KEY_RANGE, 0) else null
+        // 续航下降部分视为本段行驶里程；续航升高可能是加油或路况变化，不产生负里程
+        val distance = storedDistance + rangeDeltaKm(lastRange, range)
 
         if (!sp.contains(KEY_LEVEL)) {
             // 第一次读数：只建立基线，不当作加油
             sp.edit()
                 .putFloat(KEY_LEVEL, level)
-                .putFloat(KEY_ODO, odo)
+                .putFloat(KEY_DISTANCE, 0f)
                 .putFloat(KEY_CAPACITY, capacity)
+                .putLong(KEY_SAMPLED_AT, time)
                 .apply {
-                    if (range != null) putInt(KEY_RANGE, range)
-                    putLong(KEY_SAMPLED_AT, time)
+                    if (range != null) putInt(KEY_RANGE, range) else remove(KEY_RANGE)
                     removePending(this)
                 }
                 .apply()
@@ -152,13 +156,10 @@ object FuelRepository {
             if (!hasPending) {
                 sp.edit()
                     .putFloat(KEY_PENDING_LEVEL, level)
-                    .putFloat(KEY_PENDING_ODO, odo)
                     .putLong(KEY_PENDING_AT, time)
                     .putFloat(KEY_CAPACITY, capacity)
+                    .putFloat(KEY_DISTANCE, distance)
                     .putLong(KEY_SAMPLED_AT, time)
-                    .apply {
-                        if (range != null) putInt(KEY_RANGE, range)
-                    }
                     .apply()
                 return ObserveResult(ObserveResult.Action.PENDING, needsConfirm = true)
             }
@@ -170,7 +171,7 @@ object FuelRepository {
                 var intervalLiters: Float? = null
                 var intervalAvg: Float? = null
                 if (prev != null) {
-                    val km = odo - prev.odometerKm
+                    val km = distance - prev.totalEstimatedKm
                     if (km.isFinite() && km >= MIN_INTERVAL_KM) {
                         val used = ((prev.levelAfterPct - lastLevel) / 100f * capacity)
                             .coerceAtLeast(0f)
@@ -186,7 +187,7 @@ object FuelRepository {
                     addedLiters = added,
                     levelBeforePct = lastLevel,
                     levelAfterPct = level,
-                    odometerKm = odo,
+                    totalEstimatedKm = distance,
                     capacityL = capacity,
                     rangeKm = range ?: if (sp.contains(KEY_RANGE)) sp.getInt(KEY_RANGE, 0) else null,
                     intervalKm = intervalKm,
@@ -197,7 +198,7 @@ object FuelRepository {
                 sp.edit()
                     .putString(KEY_RECORDS, encodeRecords(records))
                     .putFloat(KEY_LEVEL, level)
-                    .putFloat(KEY_ODO, odo)
+                    .putFloat(KEY_DISTANCE, distance)
                     .putFloat(KEY_CAPACITY, capacity)
                     .putLong(KEY_SAMPLED_AT, time)
                     .apply {
@@ -211,13 +212,10 @@ object FuelRepository {
             if (deltaPct >= REFUEL_MIN_PCT || deltaLiters >= REFUEL_MIN_LITERS) {
                 sp.edit()
                     .putFloat(KEY_PENDING_LEVEL, level)
-                    .putFloat(KEY_PENDING_ODO, odo)
                     .putLong(KEY_PENDING_AT, time)
                     .putFloat(KEY_CAPACITY, capacity)
+                    .putFloat(KEY_DISTANCE, distance)
                     .putLong(KEY_SAMPLED_AT, time)
-                    .apply {
-                        if (range != null) putInt(KEY_RANGE, range)
-                    }
                     .apply()
                 return ObserveResult(ObserveResult.Action.PENDING, needsConfirm = true)
             }
@@ -227,7 +225,7 @@ object FuelRepository {
         // 正常行驶消耗 / 小幅波动：更新稳定基线（下次加油相对最近一次低油量计算更准）
         sp.edit()
             .putFloat(KEY_LEVEL, level)
-            .putFloat(KEY_ODO, odo)
+            .putFloat(KEY_DISTANCE, distance)
             .putFloat(KEY_CAPACITY, capacity)
             .putLong(KEY_SAMPLED_AT, time)
             .apply {
@@ -238,9 +236,15 @@ object FuelRepository {
         return ObserveResult(ObserveResult.Action.UPDATED)
     }
 
+    /** 相邻两次续航的下降量（km）；任一缺失或上升都按 0 处理 */
+    private fun rangeDeltaKm(lastRange: Int?, range: Int?): Float {
+        if (lastRange == null || range == null) return 0f
+        if (lastRange !in 1..2500 || range !in 1..2500) return 0f
+        return (lastRange - range).coerceAtLeast(0).toFloat()
+    }
+
     private fun removePending(edit: SharedPreferences.Editor) {
         edit.remove(KEY_PENDING_LEVEL)
-        edit.remove(KEY_PENDING_ODO)
         edit.remove(KEY_PENDING_AT)
     }
 
@@ -249,19 +253,19 @@ object FuelRepository {
         val sp = prefs(ctx)
         val records = loadRecords(sp)
         val level = if (sp.contains(KEY_LEVEL)) sp.getFloat(KEY_LEVEL, 0f) else null
-        val odo = if (sp.contains(KEY_ODO)) sp.getFloat(KEY_ODO, 0f) else null
+        val distance = sp.getFloat(KEY_DISTANCE, 0f).takeIf { it.isFinite() && it >= 0f } ?: 0f
         val capacity = sp.getFloat(KEY_CAPACITY, 0f)
             .takeIf { it in 15f..120f } ?: DEFAULT_CAPACITY_L
         val range = if (sp.contains(KEY_RANGE)) sp.getInt(KEY_RANGE, 0) else null
         val sampledAt = sp.getLong(KEY_SAMPLED_AT, 0L)
         return FuelSnapshot(
             currentLevelPct = level,
-            currentOdoKm = odo,
+            currentEstimatedKm = distance,
             capacityL = capacity,
             rangeKm = range,
             sampledAt = sampledAt,
             records = records,
-            stats = computeStats(records, level, odo, capacity),
+            stats = computeStats(records, level, distance, capacity),
         )
     }
 
@@ -294,7 +298,7 @@ object FuelRepository {
     private fun computeStats(
         records: List<RefuelRecord>,
         currentLevel: Float?,
-        currentOdo: Float?,
+        currentDistance: Float?,
         capacity: Float,
     ): FuelStats {
         val intervalRecords = records.filter {
@@ -314,14 +318,12 @@ object FuelRepository {
         var sinceKm: Float? = null
         var sinceLiters: Float? = null
         var sinceAvg: Float? = null
-        if (last != null && currentLevel != null) {
-            if (currentOdo != null && currentOdo > 0f && last.odometerKm > 0f) {
-                val km = max(0f, currentOdo - last.odometerKm)
-                sinceKm = km
-                val used = ((last.levelAfterPct - currentLevel) / 100f * capacity).coerceAtLeast(0f)
-                sinceLiters = used
-                if (km >= MIN_INTERVAL_KM && used > 0f) sinceAvg = used / km * 100f
-            }
+        if (last != null && currentLevel != null && currentDistance != null) {
+            val km = max(0f, currentDistance - last.totalEstimatedKm)
+            sinceKm = km
+            val used = ((last.levelAfterPct - currentLevel) / 100f * capacity).coerceAtLeast(0f)
+            sinceLiters = used
+            if (km >= MIN_INTERVAL_KM && used > 0f) sinceAvg = used / km * 100f
         }
         return FuelStats(
             refuelCount = records.size,
@@ -348,7 +350,7 @@ object FuelRepository {
                 val added = o.optDouble("added", 0.0).toFloat()
                 val before = o.optDouble("before", 0.0).toFloat()
                 val after = o.optDouble("after", 0.0).toFloat()
-                val odo = o.optDouble("odo", 0.0).toFloat()
+                val distance = o.optDouble("odo", 0.0).toFloat()
                 val cap = o.optDouble("cap", DEFAULT_CAPACITY_L.toDouble()).toFloat()
                 out.add(
                     RefuelRecord(
@@ -357,7 +359,7 @@ object FuelRepository {
                         addedLiters = added,
                         levelBeforePct = before,
                         levelAfterPct = after,
-                        odometerKm = odo,
+                        totalEstimatedKm = distance,
                         capacityL = cap,
                         rangeKm = if (o.has("range") && !o.isNull("range")) o.optInt("range") else null,
                         intervalKm = if (o.has("ikm") && !o.isNull("ikm")) o.optDouble("ikm").toFloat() else null,
@@ -381,7 +383,7 @@ object FuelRepository {
             o.put("added", r.addedLiters.toDouble())
             o.put("before", r.levelBeforePct.toDouble())
             o.put("after", r.levelAfterPct.toDouble())
-            o.put("odo", r.odometerKm.toDouble())
+            o.put("odo", r.totalEstimatedKm.toDouble())
             o.put("cap", r.capacityL.toDouble())
             r.rangeKm?.let { o.put("range", it) }
             r.intervalKm?.let { o.put("ikm", it.toDouble()) }

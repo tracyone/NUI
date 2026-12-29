@@ -2347,8 +2347,7 @@ class MainActivity : AppCompatActivity() {
         // 手机插入检测：CarPlay 自动 USB 断电重连（每个 NUI 进程最多执行一次）
         com.nui.launcher.car.UsbPhoneAutoPower.start(applicationContext)
 
-        // 油耗统计：每次启动读取油量/里程，自动检测加油并记录区间油耗
-        com.nui.launcher.fuel.FuelTracker.maybeRequestCarEnergyPermission(this)
+        // 油耗统计：每次启动/挂 P 档读取续航，自动检测加油并按续航差值估算里程
         com.nui.launcher.fuel.FuelTracker.onLauncherStart(applicationContext)
 
         // CarPlay 界面进出检测：每次进入 CarPlay 都停导航/暂停媒体/挂起巡航广播，退出只恢复广播
@@ -2610,6 +2609,8 @@ class MainActivity : AppCompatActivity() {
         }
         if (::musicHost.isInitialized) musicHost.pauseForGearP()
         if (::videoHost.isInitialized) videoHost.pauseForGearP()
+        // 驻车时采样油耗：在可能加油前记录本段行程的续航终点，避免区间里程丢失
+        com.nui.launcher.fuel.FuelTracker.onGearParked(applicationContext)
     }
 
     /** 首次启动天气播报延迟（ms）：等高德自动启动返回桌面（约10s）并留出操作时间，30 秒后再播 */
@@ -2755,10 +2756,6 @@ class MainActivity : AppCompatActivity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == 1001 && grantResults.isNotEmpty() && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
             tryLoadLocation()
-        }
-        if (requestCode == com.nui.launcher.fuel.FuelTracker.REQ_CAR_ENERGY) {
-            // 启动时申请的 CAR_ENERGY 授权成功后立即补采一次，避免 onCreate 首次采样被拒后要等 5 分钟
-            com.nui.launcher.fuel.FuelTracker.sampleAsync(applicationContext)
         }
     }
 

@@ -65,7 +65,6 @@ class FuelAnalysisActivity : AppCompatActivity() {
     private lateinit var historyPage: View
     private lateinit var advancedPage: View
     private lateinit var tabButtons: List<TextView>
-    private lateinit var tvAdvancedRaw: TextView
     private lateinit var tvAdvancedScale: TextView
     private var selectedRightTab = 0
     /** 油耗页放大到较高比例时窗口宽度不足，自动切为上下单列布局 */
@@ -117,7 +116,6 @@ class FuelAnalysisActivity : AppCompatActivity() {
         if (pendingScrollY > 0) {
             mainScroll.post { mainScroll.scrollTo(0, pendingScrollY) }
         }
-        FuelTracker.maybeRequestCarEnergyPermission(this)
         reload()
     }
 
@@ -133,20 +131,6 @@ class FuelAnalysisActivity : AppCompatActivity() {
         FuelTracker.sampleAsync(this) {
             if (isFinishing || isDestroyed) return@sampleAsync
             reload()
-        }
-    }
-
-    override fun onRequestPermissionsResult(
-        requestCode: Int,
-        permissions: Array<out String>,
-        grantResults: IntArray,
-    ) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == FuelTracker.REQ_CAR_ENERGY) {
-            FuelTracker.sampleAsync(this) {
-                if (isFinishing || isDestroyed) return@sampleAsync
-                reload()
-            }
         }
     }
 
@@ -306,7 +290,7 @@ class FuelAnalysisActivity : AppCompatActivity() {
         }
         titleCol.addView(textView(getString(R.string.fuel_analysis_title), 21.5f, Color.WHITE, bold = true))
         if (!narrowLayout) {
-            titleCol.addView(textView("自动识别加油 · 根据油量变化估算", 11f, 0xA6FFFFFF.toInt()),
+            titleCol.addView(textView("自动识别加油 · 行驶里程按续航差值估算", 11f, 0xA6FFFFFF.toInt()),
                 LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                     topMargin = dp(2)
@@ -437,7 +421,7 @@ class FuelAnalysisActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_VERTICAL
         }
         val col1 = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        col1.addView(textView("累计行驶", 10.5f, 0x8CFFFFFF.toInt()))
+        col1.addView(textView("累计估算里程", 10.5f, 0x8CFFFFFF.toInt()))
         tvTotalDistance = textView("-- km", 13.5f, Color.WHITE, bold = true)
         col1.addView(tvTotalDistance, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
@@ -491,7 +475,7 @@ class FuelAnalysisActivity : AppCompatActivity() {
             setPadding(0, dp(10), 0, 0)
         }
         val m1 = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        m1.addView(textView("已行驶", 10.5f, 0x8CFFFFFF.toInt()))
+        m1.addView(textView("已行驶(估)", 10.5f, 0x8CFFFFFF.toInt()))
         tvSinceKm = textView("--", 25f, Color.WHITE, bold = true)
         m1.addView(tvSinceKm, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
@@ -573,7 +557,7 @@ class FuelAnalysisActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        header.addView(textView("高级 · 原始数据", 14f, 0xD9FFFFFF.toInt(), bold = true))
+        header.addView(textView("高级 · 界面缩放", 14f, 0xD9FFFFFF.toInt(), bold = true))
         header.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
         tvAdvancedScale = textView("", 11.5f, accentTeal, bold = true, gravity = Gravity.END)
         header.addView(tvAdvancedScale)
@@ -614,32 +598,6 @@ class FuelAnalysisActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = dp(6)
             })
-
-        val scroll = NestedScrollView(this).apply {
-            isVerticalScrollBarEnabled = false
-            overScrollMode = View.OVER_SCROLL_NEVER
-            clipToPadding = false
-        }
-        tvAdvancedRaw = textView("", 11.5f, 0xCCFFFFFF.toInt()).apply {
-            typeface = android.graphics.Typeface.create("monospace", android.graphics.Typeface.NORMAL)
-            setLineSpacing(dp(2).toFloat(), 1f)
-            // 让原始数据区域优先消费纵向滑动，避免被外层页面滚动抢走
-            setOnTouchListener { v, _ ->
-                v.parent?.requestDisallowInterceptTouchEvent(true)
-                false
-            }
-        }
-        val rawBox = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(10), dp(10), dp(10), dp(10))
-            background = roundedBg(0x10FFFFFF, dp(12), 0x16FFFFFF)
-        }
-        rawBox.addView(tvAdvancedRaw, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        scroll.addView(rawBox, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
-        card.addView(scroll, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f).apply { topMargin = dp(8) })
         return card
     }
 
@@ -1003,15 +961,9 @@ class FuelAnalysisActivity : AppCompatActivity() {
     }
 
     private fun renderAdvanced() {
-        if (!::tvAdvancedRaw.isInitialized) return
+        if (!::tvAdvancedScale.isInitialized) return
         val pct = (UiTheme.fuelUiScale(this) * 100f).roundToInt()
         tvAdvancedScale.text = "界面大小 $pct%"
-        val sections = ArrayList<String>(3)
-        FuelTracker.lastError?.takeIf { it.isNotBlank() }?.let { sections.add("【错误】\n$it") }
-        FuelTracker.lastDebugNotice?.takeIf { it.isNotBlank() }?.let { sections.add("【调试提示】\n$it") }
-        FuelTracker.lastInfo?.takeIf { it.isNotBlank() }?.let { sections.add("【读取结果】\n$it") }
-        if (sections.isEmpty()) sections.add("暂无原始数据，可点右上角“刷新”重新读取车辆数据。")
-        tvAdvancedRaw.text = sections.joinToString("\n\n")
     }
 
     private fun renderHistory(records: List<RefuelRecord>) {
@@ -1045,7 +997,7 @@ class FuelAnalysisActivity : AppCompatActivity() {
                 topMargin = dp(10)
             })
         box.addView(textView(
-            "NUI 每次启动会自动读取油量，发现油量明显上升时记一笔加油，无需手动记账。\n首次加油作为统计起点，第二次起显示耗油量、行驶里程与区间油耗。",
+            "NUI 每次启动/挂 P 档会自动读取油量与续航，发现油量明显上升时记一笔加油，无需手动记账。\n车机不提供里程，行驶距离按相邻两次续航差值估算。首次加油作为统计起点，第二次起显示耗油量、估算里程与区间油耗。",
             12f, 0x99FFFFFF.toInt(), gravity = Gravity.CENTER).apply {
             setLineSpacing(dp(3).toFloat(), 1f)
         }, LinearLayout.LayoutParams(
@@ -1119,7 +1071,7 @@ class FuelAnalysisActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        line2.addView(textView("里程 ${fmtKm(rec.odometerKm)} km", 11.5f, 0x99FFFFFF.toInt()))
+        line2.addView(textView("累计估算 ${fmtKm(rec.totalEstimatedKm)} km", 11.5f, 0x99FFFFFF.toInt()))
         line2.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
         line2.addView(textView("加油后 ${fmt0(rec.levelAfterPct)}%", 11.5f, 0x99FFFFFF.toInt()))
         card.addView(line2, LinearLayout.LayoutParams(

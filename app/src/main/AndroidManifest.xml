@@ -17,8 +17,7 @@
     <uses-permission android:name="android.car.permission.CAR_POWERTRAIN" />
     <!-- 夜间模式 NIGHT_MODE(287310855) 读取权限；该 ROM 下为 normal，声明即授予 -->
     <uses-permission android:name="android.car.permission.CAR_EXTERIOR_ENVIRONMENT" />
-    <!-- 油耗分析：读取油量/油箱容量/里程/续航（CAR_ENERGY 在车机 ROM 为 dangerous，首次打开页面时申请） -->
-    <uses-permission android:name="android.car.permission.CAR_ENERGY" />
+    <!-- 油耗分析：读取原厂续航/车辆状态（VENDOR 属性，不再读取标准 FUEL_LEVEL/capacity/odometer） -->
     <uses-permission android:name="android.car.permission.CAR_INFO" />
     <!-- 视频浏览器：读取视频媒体文件。Android 13+ 用 READ_MEDIA_VIDEO，旧版用 READ_EXTERNAL_STORAGE -->
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
