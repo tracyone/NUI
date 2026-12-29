@@ -116,6 +116,11 @@ class SettingsDialog(context: Context) : Dialog(context) {
     private lateinit var tvAutoHoldVoiceStatus: TextView
     private lateinit var edAutoHoldVoiceText: EditText
     private lateinit var tvAutoHoldAudio: TextView
+    private lateinit var tvTurnAudioLeft: TextView
+    private lateinit var tvTurnAudioRight: TextView
+
+    private val voiceModeButtons = LinkedHashMap<String, TextView>()
+    private val voiceModeLabels = HashMap<String, String>()
 
     private data class DoorVoiceViews(
         val id: String,
@@ -241,6 +246,8 @@ class SettingsDialog(context: Context) : Dialog(context) {
         tvGearAudioN = findViewById(R.id.tvGearAudioN)
         tvGearAudioR = findViewById(R.id.tvGearAudioR)
         tvAutoHoldAudio = findViewById(R.id.tvAutoHoldAudio)
+        tvTurnAudioLeft = addTurnAudioSelector("left", edTurnVoiceLeft)
+        tvTurnAudioRight = addTurnAudioSelector("right", edTurnVoiceRight)
         bindAutoHoldVoiceField()
         setupGearAudioSelector(tvGearAudioP, "P")
         setupGearAudioSelector(tvGearAudioD, "D")
@@ -255,6 +262,7 @@ class SettingsDialog(context: Context) : Dialog(context) {
             setupDoorAudioSelector(selector, id)
             doorVoiceViews += DoorVoiceViews(id, label, et, selector)
         }
+        initVoiceModeSelectors()
         // 档位 / 车门语音子折叠：默认收起，点击标题行展开或收起设置项
         setupCollapsibleSection(
             "gear_header", "gear_body", "gear_toggle",
@@ -284,6 +292,9 @@ class SettingsDialog(context: Context) : Dialog(context) {
             edGearVoiceN.setText(CarStateVoice.defaultGearVoiceText("N"))
             edGearVoiceR.setText(CarStateVoice.defaultGearVoiceText("R"))
             for (gear in listOf("P", "D", "N", "R")) {
+                CarStateVoice.setItemVoiceMode(
+                    appCtx, CarStateVoice.gearVoiceId(gear), CarStateVoice.VOICE_MODE_TTS
+                )
                 CarStateVoice.clearGearCustomAudio(appCtx, gear)
             }
             applyCarVoiceAvailability()
@@ -296,6 +307,9 @@ class SettingsDialog(context: Context) : Dialog(context) {
             val appCtx = context.applicationContext
             for (f in doorVoiceViews) {
                 f.edit.setText(CarStateVoice.defaultDoorVoiceText(f.id))
+                CarStateVoice.setItemVoiceMode(
+                    appCtx, CarStateVoice.doorVoiceId(f.id), CarStateVoice.VOICE_MODE_TTS
+                )
                 CarStateVoice.clearDoorCustomAudio(appCtx, f.id)
             }
             applyCarVoiceAvailability()
@@ -307,6 +321,12 @@ class SettingsDialog(context: Context) : Dialog(context) {
         (findViewByTag("turn_reset") as? TextView)?.setOnClickListener {
             val appCtx = context.applicationContext
             CarStateVoice.setTurnVoiceEnabled(appCtx, false)
+            for (dir in listOf("left", "right")) {
+                CarStateVoice.setItemVoiceMode(
+                    appCtx, CarStateVoice.turnVoiceId(dir), CarStateVoice.VOICE_MODE_OFF
+                )
+                CarStateVoice.clearTurnCustomAudio(appCtx, dir)
+            }
             CarStateVoice.setTurnVoiceText(appCtx, "left", CarStateVoice.DEFAULT_TURN_VOICE_LEFT)
             CarStateVoice.setTurnVoiceText(appCtx, "right", CarStateVoice.DEFAULT_TURN_VOICE_RIGHT)
             updatingCarVoiceUi = true
@@ -333,6 +353,10 @@ class SettingsDialog(context: Context) : Dialog(context) {
         findViewById<View>(R.id.btnResetAutoHoldVoice).setOnClickListener {
             val appCtx = context.applicationContext
             edAutoHoldVoiceText.setText(CarStateVoice.DEFAULT_AUTO_HOLD_VOICE_TEXT)
+            CarStateVoice.setAutoHoldVoiceEnabled(appCtx, true)
+            CarStateVoice.setItemVoiceMode(
+                appCtx, CarStateVoice.AUTO_HOLD_VOICE_ID, CarStateVoice.VOICE_MODE_TTS
+            )
             CarStateVoice.clearAutoHoldCustomAudio(appCtx)
             applyCarVoiceAvailability()
             android.widget.Toast.makeText(
@@ -1164,126 +1188,223 @@ class SettingsDialog(context: Context) : Dialog(context) {
         }
     }
 
-    /**
-     * 车控播报输入状态：
-     * - 语音引擎模式且引擎可用/检测中：显示可编辑文字框；
-     * - 预置音频模式，或语音引擎不可用自动降级：显示可点击的音频选择框（浏览框）；
-     * - 关闭：显示置灰的“已关闭”选择框。
-     */
+    /** 为档位/车门/转向/自动驻车每一项插入独立的“播报方式”下拉按钮 */
+    private fun initVoiceModeSelectors() {
+        val gearRows = listOf(
+            Triple(R.id.optGearVoiceP, "P", edGearVoiceP),
+            Triple(R.id.optGearVoiceD, "D", edGearVoiceD),
+            Triple(R.id.optGearVoiceN, "N", edGearVoiceN),
+            Triple(R.id.optGearVoiceR, "R", edGearVoiceR)
+        )
+        for ((rowId, gear, _) in gearRows) {
+            val row = findViewById<View>(rowId) as? LinearLayout ?: continue
+            val label = context.getString(when (gear) {
+                "P" -> R.string.gear_voice_p_label
+                "D" -> R.string.gear_voice_d_label
+                "N" -> R.string.gear_voice_n_label
+                else -> R.string.gear_voice_r_label
+            })
+            addVoiceModeButton(row, CarStateVoice.gearVoiceId(gear), label)
+        }
+        for (f in doorVoiceViews) {
+            val row = f.label.parent as? LinearLayout ?: continue
+            addVoiceModeButton(row, CarStateVoice.doorVoiceId(f.id), f.label.text.toString())
+        }
+        for ((rowView, dir) in listOf(
+            edTurnVoiceLeft.parent as? LinearLayout to "left",
+            edTurnVoiceRight.parent as? LinearLayout to "right"
+        )) {
+            val row = rowView ?: continue
+            val label = context.getString(
+                if (dir == "left") R.string.turn_voice_left_label else R.string.turn_voice_right_label
+            )
+            addVoiceModeButton(row, CarStateVoice.turnVoiceId(dir), label)
+        }
+        val holdLabel = context.getString(R.string.auto_hold_voice)
+        val holdRow = findViewById<View>(R.id.rowAutoHoldVoiceText) as? LinearLayout
+        if (holdRow != null) {
+            addVoiceModeButton(holdRow, CarStateVoice.AUTO_HOLD_VOICE_ID, holdLabel)
+        }
+        findViewById<TextView>(R.id.tvAutoHoldVoiceTextLabel)?.text = holdLabel
+        findViewById<View>(R.id.rowAutoHoldVoiceText)?.visibility = View.VISIBLE
+    }
+
+    private fun addVoiceModeButton(row: LinearLayout, id: String, label: String): TextView {
+        val tv = TextView(context).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(108), dp(40)).apply { marginEnd = dp(6) }
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(7), 0, dp(4), 0)
+            textSize = 14f
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            isClickable = true
+            isFocusable = true
+            tag = "voice_mode_btn_$id"
+        }
+        tv.setOnClickListener { showVoiceModePicker(id) }
+        voiceModeButtons[id] = tv
+        voiceModeLabels[id] = label
+        row.addView(tv, 1)
+        return tv
+    }
+
+    private fun addTurnAudioSelector(direction: String, edit: EditText): TextView {
+        val row = edit.parent as? LinearLayout ?: throw IllegalStateException("turn row missing")
+        val tv = TextView(context).apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginStart = dp(6) }
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), 0, dp(10), 0)
+            textSize = 15f
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            isClickable = true
+            isFocusable = true
+            visibility = View.GONE
+        }
+        tv.setOnClickListener {
+            val act = hostActivity() ?: return@setOnClickListener
+            act.pickVoiceAudioFile { uri, name ->
+                if (uri != null) {
+                    CarStateVoice.setTurnCustomAudio(
+                        context.applicationContext, direction, uri.toString(), name
+                    )
+                    if (isShowing) applyCarVoiceAvailability()
+                }
+            }
+        }
+        row.addView(tv)
+        return tv
+    }
+
+    private fun showVoiceModePicker(id: String) {
+        val appCtx = context.applicationContext
+        val modes = listOf(
+            CarStateVoice.VOICE_MODE_TTS,
+            CarStateVoice.VOICE_MODE_AUDIO,
+            CarStateVoice.VOICE_MODE_OFF
+        )
+        val labels = arrayOf(
+            context.getString(R.string.voice_mode_tts),
+            context.getString(R.string.voice_mode_audio),
+            context.getString(R.string.voice_mode_off)
+        )
+        val current = CarStateVoice.itemVoiceMode(appCtx, id)
+        val checked = modes.indexOf(current).coerceAtLeast(0)
+        val title = voiceModeLabels[id]?.let {
+            context.getString(R.string.voice_mode_title) + " · " + it
+        } ?: context.getString(R.string.voice_mode_title)
+        val builder = AlertDialog.Builder(context)
+            .setTitle(title)
+            .setSingleChoiceItems(labels, checked) { dlg, which ->
+                CarStateVoice.setItemVoiceMode(appCtx, id, modes[which])
+                dlg.dismiss()
+                applyCarVoiceAvailability()
+            }
+            .setNegativeButton(R.string.back, null)
+        showDialog(builder)
+    }
+
+    private fun styleVoiceModeButtons() {
+        val p = UiTheme.settingsPalette(UiTheme.isDark(context))
+        val density = context.resources.displayMetrics.density
+        for ((id, tv) in voiceModeButtons) {
+            val mode = CarStateVoice.itemVoiceMode(context.applicationContext, id)
+            val labelRes = when (mode) {
+                CarStateVoice.VOICE_MODE_AUDIO -> R.string.voice_mode_audio
+                CarStateVoice.VOICE_MODE_OFF -> R.string.voice_mode_off
+                else -> R.string.voice_mode_tts
+            }
+            tv.text = context.getString(
+                R.string.voice_item_mode_dropdown, context.getString(labelRes)
+            )
+            tv.setTextColor(if (mode == CarStateVoice.VOICE_MODE_OFF) p.value else p.accent)
+            tv.background = GradientDrawable().apply {
+                setColor(p.btnBg)
+                cornerRadius = 8f * density
+            }
+        }
+    }
+
+    /** 车控播报输入状态：每一项独立按 语音引擎 / 播放音频 / 关闭 展示对应输入控件 */
     private fun applyCarVoiceAvailability() {
         if (!::edGearVoiceP.isInitialized || !::tvGearAudioP.isInitialized) return
         val appCtx = context.applicationContext
-        val mode = CarStateVoice.voiceMode(appCtx)
         val ttsAvailable = NuiTts(appCtx).isSystemAvailable()
-        val useAudio = mode == CarStateVoice.VOICE_MODE_AUDIO ||
-            (mode == CarStateVoice.VOICE_MODE_TTS && ttsAvailable == false)
-        val off = mode == CarStateVoice.VOICE_MODE_OFF
-        val gearFields = listOf(
-            Triple("P", edGearVoiceP, tvGearAudioP),
-            Triple("D", edGearVoiceD, tvGearAudioD),
-            Triple("N", edGearVoiceN, tvGearAudioN),
-            Triple("R", edGearVoiceR, tvGearAudioR)
-        )
         updatingCarVoiceUi = true
         try {
+            styleVoiceModeButtons()
+            fun applyField(et: EditText, selector: TextView, mode: String, audioLabel: String) {
+                val showAudio = mode == CarStateVoice.VOICE_MODE_AUDIO ||
+                    (mode == CarStateVoice.VOICE_MODE_TTS && ttsAvailable == false)
+                val showText = mode == CarStateVoice.VOICE_MODE_TTS && !showAudio
+                et.visibility = if (showText) View.VISIBLE else View.GONE
+                et.isEnabled = showText
+                et.alpha = 1f
+                selector.visibility = if (showAudio) View.VISIBLE else View.GONE
+                selector.isEnabled = showAudio
+                selector.alpha = 1f
+                selector.text = if (showAudio) context.getString(
+                    R.string.voice_audio_dropdown, audioLabel
+                ) else ""
+            }
+            val gearFields = listOf(
+                Triple("P", edGearVoiceP, tvGearAudioP),
+                Triple("D", edGearVoiceD, tvGearAudioD),
+                Triple("N", edGearVoiceN, tvGearAudioN),
+                Triple("R", edGearVoiceR, tvGearAudioR)
+            )
             for ((gear, et, selector) in gearFields) {
                 val want = CarStateVoice.gearVoiceText(appCtx, gear)
                 if (et.text.toString() != want) et.setText(want)
-                et.visibility = if (!useAudio && !off) View.VISIBLE else View.GONE
-                et.isEnabled = !useAudio && !off
-                et.alpha = 1f
-                selector.visibility = if (useAudio || off) View.VISIBLE else View.GONE
-                selector.isEnabled = useAudio
-                selector.alpha = if (off) 0.55f else 1f
-                selector.text = when {
-                    off -> context.getString(R.string.voice_audio_closed)
-                    useAudio -> context.getString(
-                        R.string.voice_audio_dropdown,
-                        CarStateVoice.gearAudioLabel(appCtx, gear)
-                    )
-                    else -> ""
-                }
+                applyField(
+                    et, selector,
+                    CarStateVoice.gearVoiceMode(appCtx, gear),
+                    CarStateVoice.gearAudioLabel(appCtx, gear)
+                )
             }
             for (f in doorVoiceViews) {
                 val want = CarStateVoice.doorVoiceText(appCtx, f.id)
                 if (f.edit.text.toString() != want) f.edit.setText(want)
-                f.edit.visibility = if (!useAudio && !off) View.VISIBLE else View.GONE
-                f.edit.isEnabled = !useAudio && !off
-                f.edit.alpha = 1f
-                f.selector.visibility = if (useAudio || off) View.VISIBLE else View.GONE
-                f.selector.isEnabled = useAudio
-                f.selector.alpha = if (off) 0.55f else 1f
-                f.selector.text = when {
-                    off -> context.getString(R.string.voice_audio_closed)
-                    useAudio -> context.getString(
-                        R.string.voice_audio_dropdown,
-                        CarStateVoice.doorAudioLabel(appCtx, f.id)
-                    )
-                    else -> ""
-                }
+                applyField(
+                    f.edit, f.selector,
+                    CarStateVoice.doorVoiceMode(appCtx, f.id),
+                    CarStateVoice.doorAudioLabel(appCtx, f.id)
+                )
             }
             val holdWant = CarStateVoice.autoHoldVoiceText(appCtx)
             if (edAutoHoldVoiceText.text.toString() != holdWant) {
                 edAutoHoldVoiceText.setText(holdWant)
             }
-            edAutoHoldVoiceText.visibility = if (!useAudio && !off) View.VISIBLE else View.GONE
-            edAutoHoldVoiceText.isEnabled = !useAudio && !off
-            edAutoHoldVoiceText.alpha = 1f
-            tvAutoHoldAudio.visibility = if (useAudio || off) View.VISIBLE else View.GONE
-            tvAutoHoldAudio.isEnabled = useAudio
-            tvAutoHoldAudio.alpha = if (off) 0.55f else 1f
-            tvAutoHoldAudio.text = when {
-                off -> context.getString(R.string.voice_audio_closed)
-                useAudio -> context.getString(
-                    R.string.voice_audio_dropdown,
-                    CarStateVoice.autoHoldAudioLabel(appCtx)
-                )
-                else -> ""
-            }
-            val turnLeftWant = CarStateVoice.turnVoiceText(appCtx, "left")
-            if (edTurnVoiceLeft.text.toString() != turnLeftWant) edTurnVoiceLeft.setText(turnLeftWant)
-            val turnRightWant = CarStateVoice.turnVoiceText(appCtx, "right")
-            if (edTurnVoiceRight.text.toString() != turnRightWant) edTurnVoiceRight.setText(turnRightWant)
-            val turnOn = CarStateVoice.isTurnVoiceEnabled(appCtx)
-            (findViewByTag("turn_status") as? TextView)?.text = context.getString(
-                if (turnOn) R.string.turn_voice_on else R.string.turn_voice_off
+            applyField(
+                edAutoHoldVoiceText, tvAutoHoldAudio,
+                CarStateVoice.autoHoldVoiceMode(appCtx),
+                CarStateVoice.autoHoldAudioLabel(appCtx)
             )
-            val turnEnabled = turnOn && !useAudio && !off
-            for (et in listOf(edTurnVoiceLeft, edTurnVoiceRight)) {
-                et.isEnabled = turnEnabled
-                et.alpha = if (turnEnabled) 1f else 0.55f
+            for ((dir, et, selector) in listOf(
+                Triple("left", edTurnVoiceLeft, tvTurnAudioLeft),
+                Triple("right", edTurnVoiceRight, tvTurnAudioRight)
+            )) {
+                val want = CarStateVoice.turnVoiceText(appCtx, dir)
+                if (et.text.toString() != want) et.setText(want)
+                applyField(
+                    et, selector,
+                    CarStateVoice.turnVoiceMode(appCtx, dir),
+                    CarStateVoice.turnAudioLabel(appCtx, dir)
+                )
             }
-            val gearHint = when {
-                off -> R.string.gear_voice_off_hint
-                useAudio && mode == CarStateVoice.VOICE_MODE_TTS && ttsAvailable == false ->
-                    R.string.gear_voice_fallback_hint
-                useAudio -> R.string.gear_voice_audio_hint
-                else -> R.string.gear_voice_hint
-            }
-            val doorHint = when {
-                off -> R.string.door_voice_off_hint
-                useAudio && mode == CarStateVoice.VOICE_MODE_TTS && ttsAvailable == false ->
-                    R.string.door_voice_fallback_hint
-                useAudio -> R.string.door_voice_audio_hint
-                else -> R.string.door_voice_hint
-            }
-            val holdHint = when {
-                off -> R.string.auto_hold_voice_off_hint
-                useAudio && mode == CarStateVoice.VOICE_MODE_TTS && ttsAvailable == false ->
-                    R.string.auto_hold_voice_fallback_hint
-                useAudio -> R.string.auto_hold_voice_audio_hint
-                else -> R.string.auto_hold_voice_hint
-            }
-            val turnHint = when {
-                off -> R.string.turn_voice_off_hint
-                !turnOn -> R.string.turn_voice_disabled_hint
-                useAudio -> R.string.turn_voice_audio_hint
-                else -> R.string.turn_voice_hint
-            }
-            findViewById<TextView>(R.id.tvGearVoiceHint)?.text = context.getString(gearHint)
-            (findViewByTag("door_hint") as? TextView)?.text = context.getString(doorHint)
-            (findViewByTag("turn_hint") as? TextView)?.text = context.getString(turnHint)
-            findViewById<TextView>(R.id.tvAutoHoldVoiceHint)?.text = context.getString(holdHint)
+            val ttsDown = ttsAvailable == false
+            findViewById<TextView>(R.id.tvGearVoiceHint)?.text = context.getString(
+                if (ttsDown) R.string.gear_voice_fallback_hint else R.string.gear_voice_hint
+            )
+            (findViewByTag("door_hint") as? TextView)?.text = context.getString(
+                if (ttsDown) R.string.door_voice_fallback_hint else R.string.door_voice_hint
+            )
+            (findViewByTag("turn_hint") as? TextView)?.text = context.getString(
+                R.string.turn_voice_hint
+            )
+            findViewById<TextView>(R.id.tvAutoHoldVoiceHint)?.text = context.getString(
+                if (ttsDown) R.string.auto_hold_voice_fallback_hint else R.string.auto_hold_voice_hint
+            )
         } finally {
             updatingCarVoiceUi = false
         }
@@ -1295,7 +1416,6 @@ class SettingsDialog(context: Context) : Dialog(context) {
         tvAutoHoldVoiceStatus.text = context.getString(
             if (on) R.string.auto_hold_voice_on else R.string.auto_hold_voice_off
         )
-        findViewById<View>(R.id.rowAutoHoldVoiceText).visibility = if (on) View.VISIBLE else View.GONE
     }
 
     /** 档位语音文字输入框：加载已保存值，编辑即保存（清空即不播报） */
@@ -1586,7 +1706,11 @@ class SettingsDialog(context: Context) : Dialog(context) {
         }
         findViewById<TextView>(R.id.groupTitleGearVoice).setTextColor(p.label)
         findViewById<TextView>(R.id.tvGearVoiceHint).setTextColor(p.value)
-        renderCarVoiceMode()
+        styleVoiceModeButtons()
+        for (tv in listOf(tvTurnAudioLeft, tvTurnAudioRight)) {
+            tv.setTextColor(p.label)
+            tv.background = editBg
+        }
         for (labelId in listOf(
             R.id.tvGearVoicePLabel, R.id.tvGearVoiceDLabel,
             R.id.tvGearVoiceNLabel, R.id.tvGearVoiceRLabel

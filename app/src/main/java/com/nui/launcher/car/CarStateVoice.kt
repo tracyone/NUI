@@ -86,11 +86,18 @@ object CarStateVoice {
     private const val KEY_AUTO_HOLD_VOICE_ENABLED = "auto_hold_voice_enabled"
     private const val KEY_AUTO_HOLD_VOICE_TEXT = "auto_hold_voice_text"
 
-    // 播报方式
+    // 播报方式（旧版全局设置，仅作为未单独配置项的默认值迁移）
     const val VOICE_MODE_TTS = "tts"
     const val VOICE_MODE_AUDIO = "audio"
     const val VOICE_MODE_OFF = "off"
     private const val KEY_VOICE_MODE = "car_voice_mode"
+    private const val KEY_VOICE_ITEM_MODE_PREFIX = "car_voice_item_mode_"
+
+    // 转向自定义音频（每个方向独立）
+    private const val KEY_TURN_AUDIO_URI_LEFT = "turn_audio_uri_left"
+    private const val KEY_TURN_AUDIO_URI_RIGHT = "turn_audio_uri_right"
+    private const val KEY_TURN_AUDIO_NAME_LEFT = "turn_audio_name_left"
+    private const val KEY_TURN_AUDIO_NAME_RIGHT = "turn_audio_name_right"
 
     // 档位 / AutoHold 自定义音频文件（用户通过系统文件浏览器选择，持久 URI 授权）
     private const val KEY_GEAR_AUDIO_URI_P = "gear_audio_uri_p"
@@ -139,13 +146,51 @@ object CarStateVoice {
     }
 
     fun setVoiceMode(ctx: Context, mode: String) {
-        val m = when (mode) {
-            VOICE_MODE_AUDIO, VOICE_MODE_OFF -> mode
-            else -> VOICE_MODE_TTS
-        }
         ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putString(KEY_VOICE_MODE, m).apply()
+            .edit().putString(KEY_VOICE_MODE, normalizeVoiceMode(mode)).apply()
     }
+
+    private fun normalizeVoiceMode(mode: String): String = when (mode) {
+        VOICE_MODE_AUDIO, VOICE_MODE_OFF -> mode
+        else -> VOICE_MODE_TTS
+    }
+
+    /** 每一项语音的独立配置 ID（档位 / 车门 / 转向 / 自动驻车） */
+    fun gearVoiceId(gear: String): String = "gear_$gear"
+    fun doorVoiceId(id: String): String = "door_$id"
+    fun turnVoiceId(direction: String): String = "turn_$direction"
+    const val AUTO_HOLD_VOICE_ID = "auto_hold"
+
+    private fun itemVoiceModeKey(id: String): String = KEY_VOICE_ITEM_MODE_PREFIX + id
+
+    /**
+     * 单项播报方式：语音引擎 / 播放音频 / 关闭。
+     * 未单独配置过的旧数据按旧全局开关迁移：转向默认关闭、自动驻车默认开启、其余跟随旧全局方式。
+     */
+    fun itemVoiceMode(ctx: Context, id: String): String {
+        val prefs = ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val saved = prefs.getString(itemVoiceModeKey(id), null)
+        if (saved == VOICE_MODE_TTS || saved == VOICE_MODE_AUDIO || saved == VOICE_MODE_OFF) {
+            return saved
+        }
+        if ((id == turnVoiceId("left") || id == turnVoiceId("right")) && !isTurnVoiceEnabled(ctx)) {
+            return VOICE_MODE_OFF
+        }
+        if (id == AUTO_HOLD_VOICE_ID && !isAutoHoldVoiceEnabled(ctx)) {
+            return VOICE_MODE_OFF
+        }
+        return voiceMode(ctx)
+    }
+
+    fun setItemVoiceMode(ctx: Context, id: String, mode: String) {
+        ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(itemVoiceModeKey(id), normalizeVoiceMode(mode)).apply()
+    }
+
+    fun gearVoiceMode(ctx: Context, gear: String): String = itemVoiceMode(ctx, gearVoiceId(gear))
+    fun doorVoiceMode(ctx: Context, id: String): String = itemVoiceMode(ctx, doorVoiceId(id))
+    fun turnVoiceMode(ctx: Context, direction: String): String = itemVoiceMode(ctx, turnVoiceId(direction))
+    fun autoHoldVoiceMode(ctx: Context): String = itemVoiceMode(ctx, AUTO_HOLD_VOICE_ID)
 
     fun defaultGearVoiceText(gear: String): String = when (gear) {
         "P" -> "动力系统已经断开"
@@ -376,19 +421,68 @@ object CarStateVoice {
             .edit().putString(key, text).apply()
     }
 
-    /** 按车控语音设置播报左右转向提示：开关默认关闭；打开后按文字播报，空文字/音频模式/关闭模式不播报 */
+    private fun turnAudioUriKey(direction: String): String? = when (direction) {
+        "left" -> KEY_TURN_AUDIO_URI_LEFT
+        "right" -> KEY_TURN_AUDIO_URI_RIGHT
+        else -> null
+    }
+
+    private fun turnAudioNameKey(direction: String): String? = when (direction) {
+        "left" -> KEY_TURN_AUDIO_NAME_LEFT
+        "right" -> KEY_TURN_AUDIO_NAME_RIGHT
+        else -> null
+    }
+
+    fun turnCustomAudioUri(ctx: Context, direction: String): String {
+        val key = turnAudioUriKey(direction) ?: return ""
+        return ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(key, "").orEmpty()
+    }
+
+    fun turnCustomAudioName(ctx: Context, direction: String): String {
+        val key = turnAudioNameKey(direction) ?: return ""
+        return ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(key, "").orEmpty()
+    }
+
+    fun turnAudioLabel(ctx: Context, direction: String): String {
+        if (turnCustomAudioUri(ctx, direction).isNotEmpty()) {
+            return turnCustomAudioName(ctx, direction).ifBlank { "自定义音频" }
+        }
+        return ctx.getString(R.string.voice_audio_select)
+    }
+
+    fun setTurnCustomAudio(ctx: Context, direction: String, uri: String, name: String) {
+        val uk = turnAudioUriKey(direction) ?: return
+        val nk = turnAudioNameKey(direction) ?: return
+        ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(uk, uri).putString(nk, name).apply()
+    }
+
+    fun clearTurnCustomAudio(ctx: Context, direction: String) {
+        val uk = turnAudioUriKey(direction) ?: return
+        val nk = turnAudioNameKey(direction) ?: return
+        ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().remove(uk).remove(nk).apply()
+    }
+
+    /** 按单项播报设置播报左右转向提示：语音引擎 / 自定义音频 / 关闭 */
     fun speakTurnVoice(ctx: Context, direction: String) {
         val tag = when (direction) {
             "left" -> "转向:左"
             "right" -> "转向:右"
             else -> return
         }
-        if (!isTurnVoiceEnabled(ctx)) {
-            Log.i(TAG, "$tag 转向语音开关关闭，不播报")
+        val mode = turnVoiceMode(ctx, direction)
+        if (mode == VOICE_MODE_OFF) {
+            Log.i(TAG, "$tag 播报方式为关闭，不播报")
             return
         }
         val text = turnVoiceText(ctx, direction).trim()
-        speak(ctx, tag, text, 0, "", "", "")
+        speak(
+            ctx, tag, text, 0, tag,
+            turnCustomAudioUri(ctx, direction), turnCustomAudioName(ctx, direction), mode
+        )
     }
 
     fun isAutoHoldVoiceEnabled(ctx: Context): Boolean =
@@ -585,11 +679,16 @@ object CarStateVoice {
                     .onFailure { Log.w(TAG, "P 档联动回调失败：${it.message}") }
             }
         }
+        val mode = gearVoiceMode(ctx, gear)
+        if (mode == VOICE_MODE_OFF) {
+            Log.i(TAG, "档位:$gear 播报方式为关闭，不播报")
+            return
+        }
         val text = gearVoiceText(ctx, gear).trim()
         val audio = gearAudio(ctx, gear)
         speak(
             ctx, "档位:$gear", text, audio?.resId ?: 0, audio?.label ?: "档位:$gear",
-            gearCustomAudioUri(ctx, gear), gearCustomAudioName(ctx, gear)
+            gearCustomAudioUri(ctx, gear), gearCustomAudioName(ctx, gear), mode
         )
     }
 
@@ -611,12 +710,17 @@ object CarStateVoice {
             return
         }
         val id = doorStateId(area, open) ?: return
+        val mode = doorVoiceMode(ctx, id)
+        if (mode == VOICE_MODE_OFF) {
+            Log.i(TAG, "车门:$area($id) 播报方式为关闭，不播报")
+            return
+        }
         val text = doorVoiceText(ctx, id).trim()
         val audio = presetAudio(defaultDoorAudioId(id))
         speak(
             ctx, "车门:$area", text, audio?.resId ?: 0,
             audio?.label ?: "$firstLabel${if (open) "已开启" else "已关闭"}",
-            doorCustomAudioUri(ctx, id), doorCustomAudioName(ctx, id)
+            doorCustomAudioUri(ctx, id), doorCustomAudioName(ctx, id), mode
         )
     }
 
@@ -636,15 +740,16 @@ object CarStateVoice {
         lastAutoHold = n
         Log.i(TAG, "AutoHold 状态 $prev -> $n")
         if (n != AUTO_HOLD_ACTIVE) return
-        if (!isAutoHoldVoiceEnabled(ctx)) {
-            Log.i(TAG, "AutoHold 语音开关关闭，不播报")
+        val mode = autoHoldVoiceMode(ctx)
+        if (mode == VOICE_MODE_OFF) {
+            Log.i(TAG, "AutoHold 播报方式为关闭，不播报")
             return
         }
         val text = autoHoldVoiceText(ctx).trim()
         val audio = autoHoldAudio(ctx)
         speak(
             ctx, "AutoHold", text, audio?.resId ?: 0, audio?.label ?: "AutoHold",
-            autoHoldCustomAudioUri(ctx), autoHoldCustomAudioName(ctx)
+            autoHoldCustomAudioUri(ctx), autoHoldCustomAudioName(ctx), mode
         )
     }
 
@@ -656,9 +761,8 @@ object CarStateVoice {
      */
     private fun speak(
         ctx: Context, tag: String, text: String, fallbackRes: Int, fallbackLabel: String,
-        customUri: String = "", customLabel: String = ""
+        customUri: String = "", customLabel: String = "", mode: String = voiceMode(ctx)
     ) {
-        val mode = voiceMode(ctx)
         if (mode == VOICE_MODE_OFF) {
             Log.i(TAG, "$tag 播报方式为关闭，不播报")
             return
@@ -675,6 +779,8 @@ object CarStateVoice {
             } else if (fallbackRes != 0) {
                 Log.i(TAG, "$tag 播放内置音频 $fallbackLabel res=$fallbackRes")
                 engine.playFallbackAudio(fallbackRes, fallbackLabel)
+            } else {
+                Log.i(TAG, "$tag 未选择音频文件，跳过播放")
             }
         }
         if (mode == VOICE_MODE_AUDIO) {
