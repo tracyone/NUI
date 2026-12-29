@@ -322,14 +322,16 @@
         </LinearLayout>
 
         <!-- 音乐区域 -->
+        <!-- 音乐区域无独立卡片背景/阴影/描边，直接融入右侧面板背景 -->
         <com.google.android.material.card.MaterialCardView
             android:id="@+id/musicPanel"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            app:cardCornerRadius="24dp"
-            app:cardElevation="6dp"
-            app:cardBackgroundColor="@color/map_bg"
+            app:cardCornerRadius="0dp"
+            app:cardElevation="0dp"
+            app:cardBackgroundColor="@android:color/transparent"
+            app:cardUseCompatPadding="false"
             app:strokeWidth="0dp">
 
             <FrameLayout

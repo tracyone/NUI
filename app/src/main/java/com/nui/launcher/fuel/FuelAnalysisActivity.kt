@@ -36,7 +36,9 @@ import kotlin.math.roundToInt
 class FuelAnalysisActivity : AppCompatActivity() {
 
     override fun attachBaseContext(base: Context) {
-        super.attachBaseContext(UiTheme.overrideFuelUiScale(base))
+        // 只应用全局 UI DPI；油耗页自身缩放改为下面按显式倍数计算 dp/sp，
+        // 避免部分 Android 9 车机 ROM 忽略 Configuration.densityDpi 缩小（放大正常、缩小无效）。
+        super.attachBaseContext(UiTheme.overrideUiDpi(base))
     }
 
     private lateinit var gauge: FuelGaugeView
@@ -86,15 +88,22 @@ class FuelAnalysisActivity : AppCompatActivity() {
     private var monthlyRange = 0
     private var recordsSnapshot: List<RefuelRecord> = emptyList()
 
-    private val density get() = resources.displayMetrics.density
+    /** 油耗页独立缩放倍数，直接参与 dp/sp 换算，不依赖系统对 Configuration.densityDpi 的处理 */
+    private var fuelScale = 1f
+    private val scaledDensity get() = resources.displayMetrics.scaledDensity * fuelScale
+    private val density get() = resources.displayMetrics.density * fuelScale
     private fun dp(v: Int): Int = (v * density).toInt()
     private fun dpf(v: Float): Float = v * density
+    private fun TextView.setFuelTextSize(sizeSp: Float) {
+        setTextSize(TypedValue.COMPLEX_UNIT_PX, sizeSp * scaledDensity)
+    }
 
     private val accentAmber = 0xFFFFC857.toInt()
     private val accentTeal = 0xFF4DD0E1.toInt()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        fuelScale = UiTheme.fuelUiScale(this).coerceIn(0.40f, 2.00f)
         selectedRightTab = savedInstanceState?.getInt(STATE_RIGHT_TAB, 0) ?: 0
         pendingScrollY = savedInstanceState?.getInt(STATE_SCROLL_Y, 0) ?: 0
         // 窗口形态与天气页一致：右侧面板，左侧让出 Dock；背景透明，Dock 始终可见
@@ -164,7 +173,7 @@ class FuelAnalysisActivity : AppCompatActivity() {
             setMargins(0, inset, inset, inset)
         })
 
-        root.addView(FuelBackdropView(this), FrameLayout.LayoutParams(
+        root.addView(FuelBackdropView(this, fuelScale), FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 
         val column = LinearLayout(this).apply {
@@ -250,7 +259,7 @@ class FuelAnalysisActivity : AppCompatActivity() {
         gravity: Int = Gravity.START,
     ): TextView = TextView(this).apply {
         this.text = text
-        textSize = sizeSp
+        setFuelTextSize(sizeSp)
         setTextColor(color)
         typeface = android.graphics.Typeface.create(
             "sans-serif", if (bold) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
@@ -308,7 +317,7 @@ class FuelAnalysisActivity : AppCompatActivity() {
 
         val refresh = TextView(this).apply {
             text = "↻ 刷新"
-            textSize = 12.5f
+            setFuelTextSize(12.5f)
             setTextColor(0xFFEAF8FF.toInt())
             typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD)
             gravity = Gravity.CENTER
@@ -337,7 +346,7 @@ class FuelAnalysisActivity : AppCompatActivity() {
         header.addView(tvCapacity)
         card.addView(header)
 
-        gauge = FuelGaugeView(this)
+        gauge = FuelGaugeView(this, densityScale = fuelScale)
         card.addView(gauge, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f).apply { topMargin = dp(2) })
 
@@ -517,7 +526,8 @@ class FuelAnalysisActivity : AppCompatActivity() {
                 setOnClickListener { selectRightTab(index) }
             }.also { tv ->
                 TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(
-                    tv, 8, 12, 1, TypedValue.COMPLEX_UNIT_SP)
+                    tv, (8 * scaledDensity).roundToInt(), (12 * scaledDensity).roundToInt(),
+                    1, TypedValue.COMPLEX_UNIT_PX)
                 bar.addView(tv, LinearLayout.LayoutParams(
                     0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
             }
@@ -565,7 +575,7 @@ class FuelAnalysisActivity : AppCompatActivity() {
 
         fun scaleButton(label: String, onClick: () -> Unit): TextView = TextView(this).apply {
             text = label
-            textSize = 11.5f
+            setFuelTextSize(11.5f)
             setTextColor(0xFFEAF8FF.toInt())
             typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD)
             gravity = Gravity.CENTER
@@ -640,7 +650,7 @@ class FuelAnalysisActivity : AppCompatActivity() {
         monthRangeChips = names.mapIndexed { idx, name ->
             TextView(this).apply {
                 text = name
-                textSize = 11f
+                setFuelTextSize(11f)
                 gravity = Gravity.CENTER
                 includeFontPadding = false
                 setPadding(dp(10), dp(5), dp(10), dp(5))
@@ -707,7 +717,7 @@ class FuelAnalysisActivity : AppCompatActivity() {
             topMargin = dp(9)
         })
 
-        monthlyChart = FuelMonthlyChartView(this)
+        monthlyChart = FuelMonthlyChartView(this, densityScale = fuelScale)
         card.addView(monthlyChart, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f).apply { topMargin = dp(2) })
         return card
@@ -816,7 +826,7 @@ class FuelAnalysisActivity : AppCompatActivity() {
         header.addView(textView("L/100km · 每次加油区间", 10.5f, 0x80FFFFFF.toInt(), gravity = Gravity.END))
         card.addView(header)
 
-        chart = FuelTrendChartView(this)
+        chart = FuelTrendChartView(this, densityScale = fuelScale)
         card.addView(chart, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f).apply { topMargin = dp(2) })
 
@@ -1053,7 +1063,7 @@ class FuelAnalysisActivity : AppCompatActivity() {
         line1.addView(textView(fmtRecordDate(rec.timeMs), 13.5f, Color.WHITE, bold = true))
         val badge = TextView(this).apply {
             text = "第 $index 次"
-            textSize = 10.5f
+            setFuelTextSize(10.5f)
             setTextColor(0xFFFFE2A8.toInt())
             includeFontPadding = false
             setPadding(dp(7), dp(2), dp(7), dp(2))

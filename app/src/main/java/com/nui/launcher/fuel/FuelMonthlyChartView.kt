@@ -21,6 +21,7 @@ import kotlin.math.pow
 class FuelMonthlyChartView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
+    densityScale: Float = 1f,
 ) : View(context, attrs) {
 
     data class MonthBar(
@@ -31,7 +32,7 @@ class FuelMonthlyChartView @JvmOverloads constructor(
     )
 
     private var bars: List<MonthBar> = emptyList()
-    private val density = resources.displayMetrics.density
+    private val density = resources.displayMetrics.density * densityScale
     private fun dp(v: Float) = v * density
 
     private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {

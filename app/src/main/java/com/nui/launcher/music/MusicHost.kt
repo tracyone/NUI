@@ -522,6 +522,8 @@ class MusicHost(
     private var currentController: MediaController? = null
     /** 音乐区当前显示的外部音频源 LAS（非“我的音乐”）；null 表示正常显示音乐 */
     private var displayedExternalSource: Int? = null
+    /** 当前外部音源卡片显示的标题（在线音乐下 QQ音乐/听伴会共用 LAS=4，需要按标题判断重绘） */
+    private var displayedExternalLabel: String? = null
     /** 外部音频源被按键/卡片按钮暂停后，同步刷新播放/暂停按钮图标 */
     private val audioPauseListener: (Boolean) -> Unit = {
         val source = AudioSourceTracker.current
@@ -719,6 +721,7 @@ class MusicHost(
             return
         }
         displayedExternalSource = null
+        displayedExternalLabel = null
         try {
             val controllers = sessionManager.getActiveSessions(notificationListener)
             hasPermission = true
@@ -913,8 +916,10 @@ class MusicHost(
      */
     private fun renderAudioSource(source: Int, force: Boolean = false) {
         if (uiSuspended) return
-        if (!force && displayedExternalSource == source && container.childCount > 0) return
+        val label = AudioSourceTracker.label(source)
+        if (!force && displayedExternalSource == source && displayedExternalLabel == label && container.childCount > 0) return
         displayedExternalSource = source
+        displayedExternalLabel = label
         currentController?.unregisterCallback(metadataCallback)
         registeredControllers.remove(currentController)
         currentController = null
@@ -957,7 +962,7 @@ class MusicHost(
         }, FrameLayout.LayoutParams(dp(32), dp(32), Gravity.CENTER))
         v.addView(iconWrap, LinearLayout.LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(10) })
         v.addView(TextView(context).apply {
-            text = AudioSourceTracker.label(source)
+            text = label
             setTextColor(fg)
             textSize = 20f
             setTypeface(null, Typeface.BOLD)
@@ -992,6 +997,7 @@ class MusicHost(
             return
         }
         displayedExternalSource = null
+        displayedExternalLabel = null
         // 注销旧控制器回调，注册新控制器回调（切歌时自动刷新封面）
         currentController?.unregisterCallback(metadataCallback)
         registeredControllers.remove(currentController)
@@ -1582,6 +1588,7 @@ class MusicHost(
             return
         }
         displayedExternalSource = null
+        displayedExternalLabel = null
         // 注销元数据回调 + 停歌词刷新 + 清缓存（真正没会话时复位）
         currentController?.unregisterCallback(metadataCallback)
         registeredControllers.remove(currentController)

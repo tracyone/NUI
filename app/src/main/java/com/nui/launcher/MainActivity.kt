@@ -3300,9 +3300,11 @@ class MainActivity : AppCompatActivity() {
             rp.findViewById<TextView>(R.id.clockTime)?.let { it.setTextColor(panelText); it.setTypeface(null, Typeface.BOLD); it.setTextSize(TypedValue.COMPLEX_UNIT_SP, 56f) }
             rp.findViewById<TextView>(R.id.clockDate)?.let { it.setTextColor(panelText); it.setTypeface(null, Typeface.BOLD); it.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f) }
             rp.findViewById<MaterialCardView>(R.id.musicPanel)?.let { mp ->
-                mp.setCardBackgroundColor(p.mapBg)
-                // 音乐窗口圆角随 dock 形态：贴边矩形 / 悬浮 24dp（与地图卡片、右侧面板统一）
-                mp.radius = if (panelEdge) 0f else 24 * density
+                // 音乐区完全融入右侧面板：透明、无阴影、无圆角卡片边界
+                mp.setCardBackgroundColor(android.graphics.Color.TRANSPARENT)
+                mp.cardElevation = 0f
+                mp.radius = 0f
+                mp.strokeWidth = 0
             }
             // 右侧面板自适应态背景（压缩时半透明 + 音乐卡透明）统一由 helper 覆盖
             updateRightPanelBackground()
@@ -3327,8 +3329,8 @@ class MainActivity : AppCompatActivity() {
                 bg.cornerRadius = if (edge) 0f else 24 * dp
                 desktopRightPanelContent?.background = bg
             }
-            // 音乐窗口卡片本身也随形态变矩形/圆角（悬浮 24dp，与地图卡片、右侧面板统一）
-            rp.findViewById<MaterialCardView>(R.id.musicPanel)?.radius = if (edge) 0f else 24 * dp
+            // 音乐区本身始终透明无边框，不随形态绘制独立卡片
+            rp.findViewById<MaterialCardView>(R.id.musicPanel)?.radius = 0f
             // 视频悬浮窗（若正在显示）同样跟随形态
             applyVideoWindowRadius()
             // 导航标签文字样式同步（dock 形态切换时重新应用）
@@ -4317,7 +4319,7 @@ class MainActivity : AppCompatActivity() {
         iv.visibility = if (rightPanelCoverBitmap != null) View.VISIBLE else View.GONE
     }
 
-    /** 右侧面板背景/音乐卡样式：全区域封面模式下面板加半透明遮罩 + 音乐卡透明；无封面恢复主题默认 */
+    /** 右侧面板背景/音乐区样式：全区域封面模式下面板加半透明遮罩；音乐区始终透明融入面板 */
     private fun updateRightPanelBackground() {
         val rp = desktopRightPanel ?: return
         val p = UiTheme.palette(this)
@@ -4340,15 +4342,11 @@ class MainActivity : AppCompatActivity() {
             setStroke(1, p.divider)
         }
         (desktopMusicPanel ?: rp.findViewById<MaterialCardView>(R.id.musicPanel))?.let { mp ->
-            mp.radius = if (edge) 0f else 24 * resources.displayMetrics.density
+            // 音乐区始终透明融入右侧面板：不绘制独立背景、圆角、描边和阴影
+            mp.radius = 0f
             mp.strokeWidth = 0
-            if (fullCover) {
-                mp.setCardBackgroundColor(Color.TRANSPARENT)
-                mp.cardElevation = 0f
-            } else {
-                mp.setCardBackgroundColor(p.mapBg)
-                mp.cardElevation = 6 * resources.displayMetrics.density
-            }
+            mp.setCardBackgroundColor(Color.TRANSPARENT)
+            mp.cardElevation = 0f
         }
         rp.invalidateOutline()
     }

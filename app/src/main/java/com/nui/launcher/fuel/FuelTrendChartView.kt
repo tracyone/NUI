@@ -19,12 +19,13 @@ import kotlin.math.min
 class FuelTrendChartView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
+    densityScale: Float = 1f,
 ) : View(context, attrs) {
 
     data class Point(val label: String, val value: Float)
 
     private var points: List<Point> = emptyList()
-    private val density = resources.displayMetrics.density
+    private val density = resources.displayMetrics.density * densityScale
     private fun dp(v: Float) = v * density
 
     private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {

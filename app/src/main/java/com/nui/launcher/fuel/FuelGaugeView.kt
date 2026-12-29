@@ -16,6 +16,7 @@ import kotlin.math.sin
 class FuelGaugeView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
+    densityScale: Float = 1f,
 ) : View(context, attrs) {
 
     var levelPct: Float? = null
@@ -24,7 +25,7 @@ class FuelGaugeView @JvmOverloads constructor(
             invalidate()
         }
 
-    private val density = resources.displayMetrics.density
+    private val density = resources.displayMetrics.density * densityScale
     private fun dp(v: Float) = v * density
 
     private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {

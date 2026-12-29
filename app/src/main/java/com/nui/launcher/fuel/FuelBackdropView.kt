@@ -9,8 +9,8 @@ import android.graphics.Shader
 import android.view.View
 
 /** 油耗分析页背景：深蓝绿渐变 + 右上暖光 + 左下青色柔光 + 细网格 */
-class FuelBackdropView(context: Context) : View(context) {
-    private val density = resources.displayMetrics.density
+class FuelBackdropView(context: Context, densityScale: Float = 1f) : View(context) {
+    private val density = resources.displayMetrics.density * densityScale
     private val bgPaint = Paint()
     private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
