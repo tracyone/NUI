@@ -3,56 +3,55 @@
 # NUI 一键编译脚本（macOS / Linux）
 #
 # 用法:
-#   ./build.sh                            编译全部架构（arm32/arm64 × debug/release，共 4 个 APK）
-#   ./build.sh arm64                      仅编译 arm64（debug + release）
-#   ./build.sh arm32 release              仅编译 arm32 release
-#   ./build.sh arm64 debug -o ~/Desktop   编译 arm64 debug，并把 APK 复制到 ~/Desktop
+#   ./build.sh                            编译全部架构 release（arm32 + arm64）
+#   ./build.sh arm64                      仅编译 arm64 release
+#   ./build.sh arm32                      仅编译 arm32 release
+#   ./build.sh arm64 -o ~/Desktop         编译 arm64 release，并把 APK 复制到 ~/Desktop
 #   ./build.sh install                    自动识别 adb 设备架构，编译并安装对应的 release 包（覆盖安装、保留设置）
 #   ./build.sh install -c                 全新安装（先卸载旧包再装，设置全部重置）
 #   ./build.sh install -s 127.0.0.1:5555  指定设备安装（多设备时必须指定）
 #
 # 参数:
-#   install 安装目标（编译 release 并 adb install；覆盖安装保留数据，自动清理 debug 残留）
+#   install 安装目标（编译 release 并 adb install；覆盖安装保留数据）
 #   ARCH    all | arm32 | arm64      默认 all（install 时自动识别）
-#   TYPE    debug | release          默认同时编译两种（install 时固定 release）
+#   release 兼容保留；当前只构建 release，debug 版本已移除
 #   -s      adb 设备序列号（仅 install 用）
-#   -c      全新安装（先卸载 release/debug 旧包再装，设置全部重置）
+#   -c      全新安装（先卸载旧包再装，设置全部重置）
 #   -o DIR  将产物 APK 复制到指定目录（目录不存在会自动创建）
 #   -h      显示本帮助
 #
-# 产物: app/build/outputs/apk/<arch>/<type>/app-<arch>-<type>.apk
+# 产物: app/build/outputs/apk/<arch>/release/app-<arch>-release.apk
 # ============================================================
 set -euo pipefail
 cd "$(dirname "$0")"
 
 ARCH="all"
-TYPE=""
 OUT_DIR=""
 APK_BASE="app/build/outputs/apk"
 
 usage() {
     cat <<'EOF'
-NUI 一键编译脚本（macOS / Linux）
+NUI 一键编译脚本（macOS / Linux，仅支持 release 版本）
 
 用法:
-  ./build.sh                            编译全部架构（arm32/arm64 × debug/release，共 4 个 APK）
-  ./build.sh arm64                      仅编译 arm64（debug + release）
-  ./build.sh arm32 release              仅编译 arm32 release
-  ./build.sh arm64 debug -o ~/Desktop   编译 arm64 debug，并把 APK 复制到 ~/Desktop
+  ./build.sh                            编译全部架构 release（arm32 + arm64）
+  ./build.sh arm64                      仅编译 arm64 release
+  ./build.sh arm32                      仅编译 arm32 release
+  ./build.sh arm64 -o ~/Desktop         编译 arm64 release，并把 APK 复制到 ~/Desktop
   ./build.sh install                    自动识别 adb 设备架构，编译并安装对应 release 包（覆盖安装、保留设置）
   ./build.sh install -c                 全新安装（先卸载旧包再装，设置全部重置）
   ./build.sh install -s 127.0.0.1:5555  指定设备安装
 
 参数:
-  install 安装目标（强制 release；覆盖安装保留数据，自动清理 debug 残留）
+  install 安装目标（编译 release 并安装；覆盖安装保留数据）
   ARCH    all | arm32 | arm64      默认 all（install 时按设备 ABI 自动选择）
-  TYPE    debug | release          默认同时编译两种（install 时固定 release）
+  release 兼容保留；现在只构建 release
   -s      adb 设备序列号（仅 install 用；多设备时必填）
-  -c      全新安装（先卸载 com.nui.launcher 及 .debug 旧包再装，设置全部重置）
+  -c      全新安装（先卸载 com.nui.launcher 再装，设置全部重置）
   -o DIR  将产物 APK 复制到指定目录（目录不存在会自动创建）
   -h      显示本帮助
 
-产物: app/build/outputs/apk/<arch>/<type>/app-<arch>-<type>.apk
+产物: app/build/outputs/apk/<arch>/release/app-<arch>-release.apk
 EOF
     exit 0
 }
@@ -109,7 +108,8 @@ while [ $# -gt 0 ]; do
         -c|--clean) FRESH="1"; shift ;;
         install|--install|-i) MODE="install"; shift ;;
         all|arm32|arm64) ARCH="$1"; shift ;;
-        debug|release) TYPE="$1"; shift ;;
+        release) shift ;;
+        debug) echo "错误: build.sh 已移除 debug 版本支持，只构建 release 版本" >&2; exit 1 ;;
         *) echo "错误: 未知参数 '$1'（可用 ./build.sh -h 查看用法）" >&2; exit 1 ;;
     esac
 done
@@ -126,7 +126,6 @@ if [ "$MODE" = "install" ]; then
     if [ "$ARCH" = "all" ]; then
         ARCH=$(detect_arch "$DEVICE")
     fi
-    TYPE="release"
     echo "==> 目标设备: $DEVICE    架构: $ARCH    类型: release"
 fi
 
@@ -135,14 +134,10 @@ ARCH_TITLE=$(capitalize "$ARCH")
 TASKS=()
 case "$ARCH" in
     all)
-        TASKS+=("assembleAll")
+        TASKS+=(":app:assembleArm32Release" ":app:assembleArm64Release")
         ;;
     arm32|arm64)
-        if [ -n "$TYPE" ]; then
-            TASKS+=(":app:assemble${ARCH_TITLE}$(capitalize "$TYPE")")
-        else
-            TASKS+=(":app:assemble${ARCH_TITLE}Debug" ":app:assemble${ARCH_TITLE}Release")
-        fi
+        TASKS+=(":app:assemble${ARCH_TITLE}Release")
         ;;
 esac
 
@@ -160,19 +155,19 @@ if [ "${#APKS[@]}" -eq 0 ]; then
     exit 1
 fi
 
-# 按参数过滤出本次产物
+# 按参数过滤出本次产物（只收集 release；忽略历史遗留的 debug 产物）
 MATCH=()
 for f in "${APKS[@]}"; do
-    case "$ARCH:$TYPE" in
-        all:) MATCH+=("$f") ;;
-        all:debug) [[ "$f" == *"/debug/"* ]] && MATCH+=("$f") ;;
-        all:release) [[ "$f" == *"/release/"* ]] && MATCH+=("$f") ;;
-        *) [[ "$f" == *"/$ARCH/"* ]] && { [ -z "$TYPE" ] || [[ "$f" == *"/$TYPE/"* ]]; } && MATCH+=("$f") ;;
-    esac
+    if [[ "$f" != *"/release/"* ]]; then
+        continue
+    fi
+    if [ "$ARCH" = "all" ] || [[ "$f" == *"/$ARCH/release/"* ]]; then
+        MATCH+=("$f")
+    fi
 done
 
 if [ "${#MATCH[@]}" -eq 0 ]; then
-    echo "错误: 未找到匹配 $ARCH/$TYPE 的产物" >&2
+    echo "错误: 未找到匹配 $ARCH/release 的产物" >&2
     exit 1
 fi
 
@@ -212,24 +207,20 @@ if [ "$MODE" = "install" ]; then
     echo ""
     echo "==> 安装到 $DEVICE: $(basename "$APK")"
     if [ "$FRESH" = "1" ]; then
-        # 全新安装（--clean）：先卸载 release / debug 两个包（连同数据一起清除），
-        # 再安装，设置全部重置。
-        echo "==> 卸载旧 NUI（com.nui.launcher / com.nui.launcher.debug）..."
+        # 全新安装（--clean）：先卸载旧包（连同数据一起清除），再安装，设置全部重置。
+        echo "==> 卸载旧 NUI（com.nui.launcher）..."
         adb -s "$DEVICE" uninstall com.nui.launcher >/dev/null 2>&1 || true
-        adb -s "$DEVICE" uninstall com.nui.launcher.debug >/dev/null 2>&1 || true
         if ! adb -s "$DEVICE" install -r -d "$APK"; then
             echo "错误: 安装失败（检查设备架构是否为 $ARCH、是否解锁/授权安装）" >&2
             exit 1
         fi
         echo "✅ 已全新安装到 ${DEVICE}（旧包已卸载，设置需重新配置）"
     else
-        # 默认：覆盖安装保留数据（-r 覆盖、-d 允许降级回滚）；仅卸载 debug 残留包
-        # （com.nui.launcher.debug），保证设备上只有一个 NUI，同时不动 release 数据。
-        adb -s "$DEVICE" uninstall com.nui.launcher.debug >/dev/null 2>&1 || true
+        # 默认：覆盖安装保留数据（-r 覆盖、-d 允许降级回滚）
         if ! adb -s "$DEVICE" install -r -d "$APK"; then
             echo "错误: 安装失败（检查设备架构是否为 $ARCH、是否解锁/授权安装）" >&2
             exit 1
         fi
-        echo "✅ 已覆盖安装到 ${DEVICE}（保留数据，已清理 debug 残留）"
+        echo "✅ 已覆盖安装到 ${DEVICE}（保留数据）"
     fi
 fi
