@@ -4290,6 +4290,9 @@ class MainActivity : AppCompatActivity() {
         }
         // 音乐浮窗几何：桌面音乐面板的屏幕边界（供"音乐悬浮显示"广播使用）
         musicHost.musicPanelBoundsProvider = { rightPanelBounds() }
+        musicHost.onExternalAudioSource = {
+            if (::videoHost.isInitialized) videoHost.pauseForExternalAudio()
+        }
         // 负一屏横条音乐区：同步歌名/歌手/封面/播放状态
         musicHost.onMinusMusic = { title, artist, cover, playing ->
             // 没有会话时不显示任何提示文案（"点击打开音乐"这种占位文案太难看了），

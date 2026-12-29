@@ -273,6 +273,16 @@ class VideoHost(
         savePosition()
     }
 
+    /** 音频源切到非“我的音乐”：视频正在播放时暂停（保持当前视频/进度，不自动恢复） */
+    fun pauseForExternalAudio() {
+        VideoFullscreenActivity.pauseActiveForExternalAudio()
+        if (currentPath == null) return
+        if (mediaPlayer?.isPlaying == true || wantPlaying) {
+            pause()
+            Log.i(TAG, "外部音频源切换：暂停视频")
+        }
+    }
+
     /** CarPlay 进入前台/自动开关电前：视频正在播放时暂停（保持当前视频/进度，不自动恢复） */
     fun pauseForCarPlay() {
         // 全屏播放器使用独立 MediaPlayer，需同步暂停

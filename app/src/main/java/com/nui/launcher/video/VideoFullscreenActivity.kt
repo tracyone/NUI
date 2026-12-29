@@ -248,6 +248,9 @@ class VideoFullscreenActivity : Activity(), android.view.TextureView.SurfaceText
         }
     }
 
+    /** 音频源切到非“我的音乐”：全屏视频正在播放时暂停，保持进度并显示播放按钮，不自动恢复 */
+    private fun pauseForExternalAudio() = pausePlaybackFor("外部音频源切换：暂停全屏视频")
+
     /** CarPlay 进入前台/自动开关电前：全屏视频正在播放时暂停，保持进度并显示播放按钮，不自动恢复 */
     fun pauseForCarPlay() = pausePlaybackFor("CarPlay 进入前台：暂停全屏视频")
 
@@ -464,6 +467,10 @@ class VideoFullscreenActivity : Activity(), android.view.TextureView.SurfaceText
         private const val TAG = "VideoFullscreen"
         @Volatile private var active: java.lang.ref.WeakReference<VideoFullscreenActivity>? = null
 
+        /** 供音频源切换到外部音源时暂停当前全屏视频 */
+        fun pauseActiveForExternalAudio() {
+            active?.get()?.pauseForExternalAudio()
+        }
         /** 供 CarPlay 自动开关电前置动作暂停当前全屏视频 */
         fun pauseActiveForCarPlay() {
             active?.get()?.pauseForCarPlay()

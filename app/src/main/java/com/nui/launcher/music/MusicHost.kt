@@ -33,6 +33,7 @@ import android.content.BroadcastReceiver
 import android.content.IntentFilter
 import com.nui.launcher.AutoReturn
 import com.nui.launcher.car.CarAudioSourceController
+import com.nui.launcher.car.AudioSourceTracker
 import com.nui.launcher.car.CarPlaySession
 import com.nui.launcher.UiTheme
 import android.graphics.Bitmap
@@ -48,6 +49,7 @@ import android.view.animation.LinearInterpolator
 import kotlin.math.min
 import com.nui.launcher.NuiToast
 import com.nui.launcher.R
+import com.nui.launcher.settings.KeyMapMusicToggle
 
 /**
  * 右侧音乐区：通过 MediaSession 读取当前正在播放的歌曲（标题/艺术家/封面/歌词），
@@ -119,6 +121,8 @@ class MusicHost(
     private var externalCoverMode = false
     /** 封面变化回调：MainActivity 用它更新 rightPanelCover（centerCrop，铺满整个右侧面板） */
     var onCoverChanged: ((Bitmap?) -> Unit)? = null
+    /** 检测到音频源切到非“我的音乐”时通知外部（MainActivity 用其暂停视频） */
+    var onExternalAudioSource: (() -> Unit)? = null
     /** 判断封面是否可安全显示；返回 null 表示有效，否则返回拒绝原因（供日志诊断） */
     private fun coverRejectReason(bitmap: Bitmap?): String? {
         if (bitmap == null) return "null"
@@ -300,6 +304,19 @@ class MusicHost(
         }
     }
 
+    /** 检测到音频源切到非“我的音乐”：暂停绑定音乐并通知暂停视频，不自动恢复 */
+    private fun pauseForExternalAudioSource() {
+        userPause()
+        cancelAllAuto()
+        val c = currentController
+        val st = c?.playbackState
+        if (c != null && st?.state == PlaybackState.STATE_PLAYING) {
+            runCatching { c.transportControls.pause() }
+            Log.i(TAG, "检测到外部音频源：暂停音乐 ${c.packageName}")
+        }
+        onExternalAudioSource?.invoke()
+    }
+
     /** 挂 P 档：仅当音乐正在播放时暂停一次（等同用户暂停，不自动恢复）；不设持续屏蔽 */
     fun pauseForGearP() {
         val c = currentController ?: return
@@ -432,6 +449,13 @@ class MusicHost(
 
     /** 当前正在渲染的控制器，用于注册/注销元数据回调 */
     private var currentController: MediaController? = null
+    /** 音乐区当前显示的外部音频源 LAS（非“我的音乐”）；null 表示正常显示音乐 */
+    private var displayedExternalSource: Int? = null
+    /** 外部音频源被按键/卡片按钮暂停后，同步刷新播放/暂停按钮图标 */
+    private val audioPauseListener: (Boolean) -> Unit = {
+        val source = AudioSourceTracker.current
+        if (AudioSourceTracker.isExternal(source)) renderAudioSource(source!!, force = true)
+    }
     /** 上次渲染时的元数据快照（很多音乐App播放时短暂清空METADATA_KEY_ALBUM_ART，需要缓存避免封面闪没） */
     private var lastTitle: String = ""
     private var lastArtist: String = ""
@@ -586,6 +610,13 @@ class MusicHost(
     }
 
     fun start() {
+        AudioSourceTracker.onChange = { source ->
+            KeyMapMusicToggle.onAudioSourceChanged(source)
+            if (AudioSourceTracker.isExternal(source)) pauseForExternalAudioSource()
+            refresh()
+        }
+        KeyMapMusicToggle.onPausedChanged = audioPauseListener
+        AudioSourceTracker.start(context)
         renderEmpty()
         val f = IntentFilter(MusicListenerService.ACTION_NOTIFY)
         lbm.registerReceiver(notifyReceiver, f)
@@ -609,6 +640,14 @@ class MusicHost(
      * 仅当用户**从未绑定**时，才回退为"跟随当前播放源"：优先正在播放的会话，其次最后一个会话。
      */
     fun refresh() {
+        if (uiSuspended) return
+        // 车机当前主音频源不是“我的音乐”：音乐区域只显示音频源信息，不显示音乐/歌词/封面
+        val external = AudioSourceTracker.current?.takeIf { AudioSourceTracker.isExternal(it) }
+        if (external != null) {
+            renderAudioSource(external)
+            return
+        }
+        displayedExternalSource = null
         try {
             val controllers = sessionManager.getActiveSessions(notificationListener)
             hasPermission = true
@@ -797,9 +836,91 @@ class MusicHost(
         col.gravity = Gravity.CENTER
     }
 
+    /**
+     * 当前车机主音频源不是“我的音乐”时，音乐区域只显示音频源提示（FM/AM/QQ 音乐/蓝牙音乐/CarPlay），
+     * 同时清掉旧歌曲信息、封面背景、歌词和悬浮歌词，避免仍显示音乐相关内容。
+     */
+    private fun renderAudioSource(source: Int, force: Boolean = false) {
+        if (uiSuspended) return
+        if (!force && displayedExternalSource == source && container.childCount > 0) return
+        displayedExternalSource = source
+        currentController?.unregisterCallback(metadataCallback)
+        registeredControllers.remove(currentController)
+        currentController = null
+        lastTitle = ""; lastArtist = ""; lastCover = null; lastCoverTitle = ""; lastNotifyCoverTitle = ""; lastLyricRaw = null
+        lastCheckedArt = null; lastCheckedArtTitle = ""; lastCheckedArtReject = null
+        lastCoverFromNotify = false
+        handler.removeCallbacks(coverSettleRunnable)
+        coverSettleTitle = ""; coverSettleAt = 0L; pendingCover = null; pendingCoverTitle = ""
+        lyrics = emptyList()
+        lyricHighlight = -1
+        lastSeenState = PlaybackState.STATE_NONE
+        frozenPosition = -1L
+        seekAnchorPos = -1L
+        lyricTickRunning = false
+        handler.removeCallbacks(lyricTick)
+        hideLyricFloat()
+        onCoverChanged?.invoke(null)
+        applyContainerCover()
+        compactCol = null; compactTitle = null; compactArtist = null; compactRow = null; compactRowLp = null; compactLevel = -1
+        container.removeAllViews()
+        val dark = UiTheme.isDark(context)
+        val fg = if (dark) 0xFFFFFFFF.toInt() else 0xFF000000.toInt()
+        val v = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            // 视觉中心对齐音乐卡可见内容区域（略低于外框几何中心）
+            setPadding(dp(16), dp(25), dp(16), dp(11))
+            minimumHeight = dp(148)
+        }
+        val iconWrap = FrameLayout(context).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(if (dark) 0x24FFFFFF else 0x16000000)
+            }
+        }
+        iconWrap.addView(ImageView(context).apply {
+            setImageResource(R.drawable.ic_volume_on)
+            setColorFilter(fg)
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+        }, FrameLayout.LayoutParams(dp(32), dp(32), Gravity.CENTER))
+        v.addView(iconWrap, LinearLayout.LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(10) })
+        v.addView(TextView(context).apply {
+            text = AudioSourceTracker.label(source)
+            setTextColor(fg)
+            textSize = 20f
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER_VERTICAL
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        })
+        val paused = KeyMapMusicToggle.isPaused()
+        val pauseBtn = playBtn(
+            if (paused) android.R.drawable.ic_media_play else android.R.drawable.ic_media_pause,
+        ) {
+            KeyMapMusicToggle.toggle(context, this@MusicHost, null)
+        }.apply {
+            contentDescription = if (paused) "播放" else "暂停"
+        }
+        v.addView(pauseBtn, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(16) })
+        container.addView(v, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        ))
+        container.setTag(R.id.tag_lyric_view, null)
+        container.setTag(R.id.tag_lyric_lines, null)
+        // 负一屏音乐区也不保留旧歌曲信息
+        onMinusMusic?.invoke("", "", null, false)
+        emitMinusLyric("", "")
+    }
+
     /** 渲染播放中：封面 + 标题 + 艺术家 + 控制按钮 + 歌词（竖排） */
     private fun renderPlaying(controller: MediaController) {
         if (uiSuspended) return
+        AudioSourceTracker.current?.takeIf { AudioSourceTracker.isExternal(it) }?.let {
+            renderAudioSource(it)
+            return
+        }
+        displayedExternalSource = null
         // 注销旧控制器回调，注册新控制器回调（切歌时自动刷新封面）
         currentController?.unregisterCallback(metadataCallback)
         registeredControllers.remove(currentController)
@@ -1385,6 +1506,11 @@ class MusicHost(
     /** 无会话/无权限：启动卡，点击拉起首选音乐 App */
     private fun renderEmpty() {
         if (uiSuspended) return
+        AudioSourceTracker.current?.takeIf { AudioSourceTracker.isExternal(it) }?.let {
+            renderAudioSource(it)
+            return
+        }
+        displayedExternalSource = null
         // 注销元数据回调 + 停歌词刷新 + 清缓存（真正没会话时复位）
         currentController?.unregisterCallback(metadataCallback)
         registeredControllers.remove(currentController)
@@ -1517,6 +1643,11 @@ class MusicHost(
 
     /** 清理回调，Activity 销毁时调用 */
     fun onDestroy() {
+        AudioSourceTracker.onChange = null
+        if (KeyMapMusicToggle.onPausedChanged === audioPauseListener) {
+            KeyMapMusicToggle.onPausedChanged = null
+        }
+        AudioSourceTracker.stop()
         lyricTickRunning = false
         cancelAllAuto()
         handler.removeCallbacks(lyricTick)
