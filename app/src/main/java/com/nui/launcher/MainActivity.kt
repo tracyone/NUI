@@ -543,6 +543,15 @@ class MainActivity : AppCompatActivity() {
         minusCover = v.findViewById(R.id.minusCover)
         ivMinusWallpaper = v.findViewById(R.id.ivMinusWallpaper)
         minusBar = v.findViewById(R.id.minusBar)
+        minusBar?.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+            if (top != oldTop || bottom != oldBottom) {
+                binding.root.post {
+                    if (!isDestroyed && !isFinishing && ::musicHost.isInitialized) {
+                        musicHost.refreshLyricFloatPosition()
+                    }
+                }
+            }
+        }
         minusBtnPlay = v.findViewById(R.id.btnMinusPlay)
         minusBigClock = v.findViewById(R.id.minusBigClock)
         // 页面晚于天气回调建立时（如重建）直接用缓存天气补一次
@@ -2551,6 +2560,7 @@ class MainActivity : AppCompatActivity() {
                             binding.viewPager.currentItem == targetPage
                         ) {
                             musicHost.setFloatAreaVisible(true)
+                            musicHost.refreshLyricFloatPosition()
                         }
                     }, 100)
                 }
@@ -4378,6 +4388,8 @@ class MainActivity : AppCompatActivity() {
         musicHost.floatBoundsProvider = {
             if (::mapHost.isInitialized) mapHost.floatBounds() else null
         }
+        // 悬浮歌词底部避让：负一屏底栏 / 系统 Dock；系统 Dock 隐藏时首页可到屏幕最低点
+        musicHost.lyricBottomLimitProvider = { lyricBottomLimitPx() }
         // 音乐浮窗几何：桌面音乐面板的屏幕边界（供"音乐悬浮显示"广播使用）
         musicHost.musicPanelBoundsProvider = { rightPanelBounds() }
         musicHost.onExternalAudioSource = {
@@ -5085,6 +5097,28 @@ class MainActivity : AppCompatActivity() {
         return showDock && binding.viewPager.currentItem != 0
     }
 
+    /** 悬浮歌词底边允许到达的最大屏幕 y 坐标（px）：
+     *  - 负一屏(0)：负一屏底部横条 minusBar 顶部（避免重叠）；
+     *  - 首页(1)且系统 Dock 显示：系统 Dock 顶部（realScreenHeight - 导航栏高度）；
+     *  - 其余（首页且系统 Dock 隐藏）：屏幕底部，可自由拖到最低点。 */
+    private fun lyricBottomLimitPx(): Int {
+        val screenH = realScreenHeight()
+        if (!::binding.isInitialized) return screenH
+        if (binding.viewPager.currentItem == 0) {
+            val bar = minusBar
+            if (bar != null && bar.height > 0) {
+                val loc = IntArray(2)
+                bar.getLocationOnScreen(loc)
+                if (loc[1] > 0 && loc[1] < screenH) return loc[1]
+            }
+            return screenH
+        }
+        if (binding.viewPager.currentItem == 1 && effectiveShowDock()) {
+            return (screenH - getNavBarHeight()).coerceAtLeast(0)
+        }
+        return screenH
+    }
+
     /** 按配置应用系统栏显隐（状态栏/导航栏）。
      *  API30+ 用 WindowInsetsController（应用退出回桌面后重设可靠，旧 systemUiVisibility 在
      *  Android 11+ 已废弃、切回前台后可能不生效）；低版本用 systemUiVisibility。 */
@@ -5195,6 +5229,12 @@ class MainActivity : AppCompatActivity() {
         // 系统 Dock 显隐变化后刷新高德浮窗几何（位置/边界可能已变）
         if (::mapHost.isInitialized) {
             mapHost.refreshFloat()
+        }
+        // 悬浮歌词避让系统 Dock：等 padding/insets 落地后重算位置
+        binding.root.post {
+            if (!isDestroyed && !isFinishing && ::musicHost.isInitialized) {
+                musicHost.refreshLyricFloatPosition()
+            }
         }
     }
 

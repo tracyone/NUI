@@ -1728,6 +1728,9 @@ class MusicHost(
     private var floatH = -1
     /** 提供悬浮地图几何（边界格式 x1,y1,x2,y2），用于默认位置 */
     var floatBoundsProvider: (() -> IntArray?)? = null
+    /** 返回悬浮歌词底边允许到达的最大屏幕 y 坐标（px，屏幕绝对坐标，不含系统栏/底部 Dock 区域）。
+     *  负一屏时返回 minusBar 顶部，系统 Dock 显示时返回系统 Dock 顶部，其余返回屏幕底部。 */
+    var lyricBottomLimitProvider: (() -> Int)? = null
 
     /** 负一屏音乐区回调：render 时把歌名/歌手/封面/播放状态同步给负一屏横条 */
     var onMinusMusic: ((title: String, artist: String, cover: Bitmap?, playing: Boolean) -> Unit)? = null
@@ -2071,24 +2074,67 @@ class MusicHost(
             android.view.MotionEvent.ACTION_MOVE -> {
                 val dx = (e.rawX - touchStartX).toInt()
                 val dy = (e.rawY - touchStartY).toInt()
-                if (touchMode == 1) { floatX = geoStartX + dx; floatY = geoStartY + dy }
-                else if (touchMode == 2) {
+                if (touchMode == 1) {
+                    floatX = geoStartX + dx
+                    floatY = (geoStartY + dy).coerceAtMost(lyricMaxY())
+                } else if (touchMode == 2) {
                     floatW = (geoStartW + dx).coerceAtLeast(dp(240))
                     floatH = (geoStartH + dy).coerceIn(dp(70), dp(300))
+                    floatY = floatY.coerceAtMost(lyricMaxY())
                 }
                 applyFloatLayout()
                 true
             }
-            else -> { touchMode = 0; saveFloatGeo(); true }
+            else -> {
+                touchMode = 0
+                saveFloatGeo()
+                applyFloatLayout()
+                true
+            }
         }
+    }
+
+    /** 悬浮歌词当前窗口坐标系原点相对屏幕的 y 偏移（状态栏/导航栏导致），由布局落地后校准 */
+    private var floatOriginY = 0
+
+    /** 悬浮歌词在当前屏幕上的最大 y（窗口坐标）：底边不能超过当前页底部 Dock/系统 Dock。 */
+    private fun lyricMaxY(): Int {
+        val screenH = context.resources.displayMetrics.heightPixels
+        val absLimit = lyricBottomLimitProvider?.invoke()?.takeIf { it > 0 } ?: screenH
+        return (absLimit - floatOriginY - floatH).coerceAtLeast(0)
+    }
+
+    /** 窗口布局稳定后校准 lp.y 与屏幕坐标的原点偏移 */
+    private fun calibrateFloatOrigin() {
+        val view = lyricFloatView ?: return
+        view.post {
+            val v = lyricFloatView ?: return@post
+            val lp = v.layoutParams as? android.view.WindowManager.LayoutParams ?: return@post
+            if (!v.isAttachedToWindow || v.height <= 0) return@post
+            val loc = IntArray(2)
+            v.getLocationOnScreen(loc)
+            val origin = loc[1] - lp.y
+            if (origin != floatOriginY) {
+                floatOriginY = origin
+                applyFloatLayout(force = true)
+            }
+        }
+    }
+
+    /** 页切换 / 系统 Dock 显隐 / 负一屏底栏布局变化后立即重算歌词位置 */
+    fun refreshLyricFloatPosition() {
+        if (lyricFloatView == null) return
+        applyFloatLayout(force = true)
+        calibrateFloatOrigin()
     }
 
     private fun applyFloatLayout(force: Boolean = true) {
         val view = lyricFloatView ?: return
         val lp = view.layoutParams as? android.view.WindowManager.LayoutParams ?: return
-        val geo = "$floatX,$floatY,${floatW}x${floatH}"
+        val y = floatY.coerceAtMost(lyricMaxY())
+        val geo = "$floatX,$y,${floatW}x${floatH}"
         if (!force && geo == floatAppliedGeo && lp.width == floatW && lp.height == floatH) return
-        lp.x = floatX; lp.y = floatY; lp.width = floatW; lp.height = floatH
+        lp.x = floatX; lp.y = y; lp.width = floatW; lp.height = floatH
         layoutLyricLines(floatW, floatH)
         runCatching { wm.updateViewLayout(view, lp) }
         floatAppliedGeo = geo
@@ -2289,6 +2335,7 @@ class MusicHost(
                 return
             }
             lyricFloatAttached = true
+            calibrateFloatOrigin()
             // 悬浮歌词出现时重绘音乐栏，隐藏内嵌歌词
             currentController?.let { renderPlaying(it) }
         }
