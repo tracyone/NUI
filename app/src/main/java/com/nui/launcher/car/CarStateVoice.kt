@@ -63,6 +63,9 @@ object CarStateVoice {
         AREA_REAR_RIGHT to "rear_right"
     )
 
+    /** 左右转向盲区对应的语音配置 ID（顺序与设置页一致） */
+    val TURN_VOICE_IDS: List<String> = listOf("left", "right")
+
     /** 四个车门开关状态对应的语音配置 ID（顺序与设置页一致） */
     val DOOR_VOICE_IDS: List<String> = listOf(
         "driver_open", "driver_close",
@@ -75,6 +78,11 @@ object CarStateVoice {
     private const val KEY_GEAR_VOICE_D = "gear_voice_text_d"
     private const val KEY_GEAR_VOICE_N = "gear_voice_text_n"
     private const val KEY_GEAR_VOICE_R = "gear_voice_text_r"
+    private const val KEY_TURN_VOICE_LEFT = "turn_voice_text_left"
+    private const val KEY_TURN_VOICE_RIGHT = "turn_voice_text_right"
+    private const val KEY_TURN_VOICE_ENABLED = "turn_voice_enabled"
+    const val DEFAULT_TURN_VOICE_LEFT = "请看左边"
+    const val DEFAULT_TURN_VOICE_RIGHT = "请看右边"
     private const val KEY_AUTO_HOLD_VOICE_ENABLED = "auto_hold_voice_enabled"
     private const val KEY_AUTO_HOLD_VOICE_TEXT = "auto_hold_voice_text"
 
@@ -331,6 +339,56 @@ object CarStateVoice {
         val key = gearVoiceKey(gear) ?: return
         ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().putString(key, text).apply()
+    }
+
+    private fun turnVoiceKey(direction: String): String? = when (direction) {
+        "left" -> KEY_TURN_VOICE_LEFT
+        "right" -> KEY_TURN_VOICE_RIGHT
+        else -> null
+    }
+
+    fun defaultTurnVoiceText(direction: String): String = when (direction) {
+        "left" -> DEFAULT_TURN_VOICE_LEFT
+        "right" -> DEFAULT_TURN_VOICE_RIGHT
+        else -> ""
+    }
+
+    /** 转向语音开关：默认关闭（不发声），开启后按配置文字播报 */
+    fun isTurnVoiceEnabled(ctx: Context): Boolean =
+        ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_TURN_VOICE_ENABLED, false)
+
+    fun setTurnVoiceEnabled(ctx: Context, enabled: Boolean) {
+        ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_TURN_VOICE_ENABLED, enabled).apply()
+    }
+
+    /** 转向盲区语音文字：默认“请看左边/请看右边”，清空则不播报 */
+    fun turnVoiceText(ctx: Context, direction: String): String {
+        val key = turnVoiceKey(direction) ?: return ""
+        return ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(key, defaultTurnVoiceText(direction)).orEmpty()
+    }
+
+    fun setTurnVoiceText(ctx: Context, direction: String, text: String) {
+        val key = turnVoiceKey(direction) ?: return
+        ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(key, text).apply()
+    }
+
+    /** 按车控语音设置播报左右转向提示：开关默认关闭；打开后按文字播报，空文字/音频模式/关闭模式不播报 */
+    fun speakTurnVoice(ctx: Context, direction: String) {
+        val tag = when (direction) {
+            "left" -> "转向:左"
+            "right" -> "转向:右"
+            else -> return
+        }
+        if (!isTurnVoiceEnabled(ctx)) {
+            Log.i(TAG, "$tag 转向语音开关关闭，不播报")
+            return
+        }
+        val text = turnVoiceText(ctx, direction).trim()
+        speak(ctx, tag, text, 0, "", "", "")
     }
 
     fun isAutoHoldVoiceEnabled(ctx: Context): Boolean =

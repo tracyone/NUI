@@ -2365,7 +2365,7 @@ class MainActivity : AppCompatActivity() {
         com.nui.launcher.car.CarTurnCamera.setListener(this) { signal ->
             runOnUiThread { onCameraOverlaySignal(signal) }
         }
-        // 预热 NUI 语音引擎，保证转向盲区“请看左边/右边”能立刻出声
+        // 预热 NUI 语音引擎，保证转向盲区等语音提示能及时出声
         NuiTts(applicationContext).warmUp()
 
         // 车机昼夜属性监听：跟随系统模式不依赖可能不更新的 Configuration.uiMode
@@ -3613,8 +3613,9 @@ class MainActivity : AppCompatActivity() {
     /**
      * 原厂左右转向盲区信号（0=关闭，1=左转，2=右转）：
      * 显示期间把高德悬浮地图挪到屏幕右侧 1/3，让出左侧 2/3 给原厂摄像头；
-     * 若在播放音乐则暂停，若在负一屏则暂停动态视频壁纸，并用 NUI 语音引擎播报“请看左边/右边”。
-     * 盲区画面结束后恢复地图、音乐和壁纸。
+     * 不暂停音乐，仅隐藏桌面歌词浮窗；若在负一屏则暂停动态视频壁纸；
+     * 语音提示按桌面设置“汽车控制 → 转向语音文字”配置播报（默认关闭；默认文字请看左边/右边）。
+     * 盲区画面结束后恢复地图、桌面歌词（若仍在播放且开关开启）和壁纸。
      */
     private fun onCameraOverlaySignal(signal: Int) {
         val active = signal != com.nui.launcher.car.CarTurnCamera.NONE
@@ -3624,23 +3625,24 @@ class MainActivity : AppCompatActivity() {
             if (::mapHost.isInitialized) mapHost.setDividerVisible(false)
             if (::musicHost.isInitialized) {
                 musicHost.setMusicFloatVisible(false)
-                musicHost.pauseForCamera()
+                musicHost.setCameraLyricHidden(true)
             }
             if (binding.viewPager.currentItem == 0) {
                 minusVideo?.pause()
                 minusWallpaperPausedForCamera = true
             }
-            val phrase = when (signal) {
-                com.nui.launcher.car.CarTurnCamera.LEFT -> "请看左边"
-                com.nui.launcher.car.CarTurnCamera.RIGHT -> "请看右边"
+            val turnId = when (signal) {
+                com.nui.launcher.car.CarTurnCamera.LEFT -> "left"
+                com.nui.launcher.car.CarTurnCamera.RIGHT -> "right"
                 else -> null
             }
-            if (phrase != null) {
-                Log.i("NUI.Main", "camera overlay tts: $phrase")
-                NuiTts(applicationContext).speak(phrase)
+            if (turnId != null) {
+                val cfg = com.nui.launcher.car.CarStateVoice.turnVoiceText(applicationContext, turnId)
+                Log.i("NUI.Main", "camera overlay turn voice id=$turnId text=${cfg.ifEmpty { "（空）" }}")
+                com.nui.launcher.car.CarStateVoice.speakTurnVoice(applicationContext, turnId)
             }
         } else {
-            if (::musicHost.isInitialized) musicHost.resumeAfterCamera()
+            if (::musicHost.isInitialized) musicHost.setCameraLyricHidden(false)
             if (minusWallpaperPausedForCamera) {
                 minusWallpaperPausedForCamera = false
                 if (activityResumed && binding.viewPager.currentItem == 0 &&

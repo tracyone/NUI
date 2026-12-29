@@ -1811,6 +1811,178 @@
                 android:layout_marginTop="8dp"
                 android:background="@color/settings_divider" />
 
+            <!-- 转向语音文字：折叠子项，默认留空不播报 -->
+            <LinearLayout
+                android:tag="turn_header"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/bg_settings_row_ripple"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp">
+
+                <TextView
+                    android:tag="turn_title"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@string/turn_voice_title"
+                    android:textColor="@color/settings_label"
+                    android:textSize="15sp" />
+
+                <TextView
+                    android:tag="turn_toggle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/turn_voice_expand"
+                    android:textColor="@color/settings_value"
+                    android:textSize="14sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:tag="turn_body"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <LinearLayout
+                    android:tag="turn_enable_row"
+                    android:layout_width="match_parent"
+                    android:layout_height="52dp"
+                    android:background="@drawable/bg_settings_row_ripple"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingStart="8dp"
+                    android:paddingEnd="8dp">
+
+                    <TextView
+                        android:tag="turn_enable_label"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="@string/turn_voice_switch_title"
+                        android:textColor="@color/settings_label"
+                        android:textSize="16sp" />
+
+                    <TextView
+                        android:tag="turn_status"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/turn_voice_off"
+                        android:textColor="@color/settings_value"
+                        android:textSize="14sp" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingStart="8dp"
+                    android:paddingEnd="8dp">
+
+                    <TextView
+                        android:tag="turn_hint"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="@string/turn_voice_hint"
+                        android:textColor="@color/settings_value"
+                        android:textSize="13sp" />
+
+                    <TextView
+                        android:tag="turn_reset"
+                        android:layout_width="wrap_content"
+                        android:layout_height="40dp"
+                        android:background="@drawable/bg_settings_row_ripple"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center_vertical"
+                        android:paddingStart="12dp"
+                        android:paddingEnd="8dp"
+                        android:text="@string/reset_default"
+                        android:textColor="@color/settings_value"
+                        android:textSize="14sp" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:tag="turn_left_row"
+                    android:layout_width="match_parent"
+                    android:layout_height="52dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingStart="8dp"
+                    android:paddingEnd="8dp">
+
+                    <TextView
+                        android:tag="turn_left_label"
+                        android:layout_width="110dp"
+                        android:layout_height="wrap_content"
+                        android:text="@string/turn_voice_left_label"
+                        android:textColor="@color/settings_label"
+                        android:textSize="16sp" />
+
+                    <EditText
+                        android:tag="turn_left_edit"
+                        android:layout_width="0dp"
+                        android:layout_height="40dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_settings_edit"
+                        android:importantForAutofill="no"
+                        android:inputType="text"
+                        android:paddingStart="10dp"
+                        android:paddingEnd="10dp"
+                        android:singleLine="true"
+                        android:textColor="@color/settings_label"
+                        android:textSize="15sp" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:tag="turn_right_row"
+                    android:layout_width="match_parent"
+                    android:layout_height="52dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingStart="8dp"
+                    android:paddingEnd="8dp">
+
+                    <TextView
+                        android:tag="turn_right_label"
+                        android:layout_width="110dp"
+                        android:layout_height="wrap_content"
+                        android:text="@string/turn_voice_right_label"
+                        android:textColor="@color/settings_label"
+                        android:textSize="16sp" />
+
+                    <EditText
+                        android:tag="turn_right_edit"
+                        android:layout_width="0dp"
+                        android:layout_height="40dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_settings_edit"
+                        android:importantForAutofill="no"
+                        android:inputType="text"
+                        android:paddingStart="10dp"
+                        android:paddingEnd="10dp"
+                        android:singleLine="true"
+                        android:textColor="@color/settings_label"
+                        android:textSize="15sp" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_marginTop="8dp"
+                android:background="@color/settings_divider" />
+
             <!-- 自动驻车语音：默认开启，开启时可编辑播报文字 -->
             <LinearLayout
                 android:id="@+id/optAutoHoldVoice"

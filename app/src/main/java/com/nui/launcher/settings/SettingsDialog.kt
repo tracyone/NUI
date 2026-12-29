@@ -107,6 +107,8 @@ class SettingsDialog(context: Context) : Dialog(context) {
     private lateinit var edGearVoiceD: EditText
     private lateinit var edGearVoiceN: EditText
     private lateinit var edGearVoiceR: EditText
+    private lateinit var edTurnVoiceLeft: EditText
+    private lateinit var edTurnVoiceRight: EditText
     private lateinit var tvGearAudioP: TextView
     private lateinit var tvGearAudioD: TextView
     private lateinit var tvGearAudioN: TextView
@@ -230,6 +232,8 @@ class SettingsDialog(context: Context) : Dialog(context) {
         edGearVoiceD = bindGearVoiceField(R.id.edGearVoiceD, "D")
         edGearVoiceN = bindGearVoiceField(R.id.edGearVoiceN, "N")
         edGearVoiceR = bindGearVoiceField(R.id.edGearVoiceR, "R")
+        edTurnVoiceLeft = bindTurnVoiceField("turn_left_edit", "left")
+        edTurnVoiceRight = bindTurnVoiceField("turn_right_edit", "right")
         tvAutoHoldVoiceStatus = findViewById(R.id.tvAutoHoldVoiceStatus)
         edAutoHoldVoiceText = findViewById(R.id.edAutoHoldVoiceText)
         tvGearAudioP = findViewById(R.id.tvGearAudioP)
@@ -259,6 +263,10 @@ class SettingsDialog(context: Context) : Dialog(context) {
         setupCollapsibleSection(
             "door_header", "door_body", "door_toggle",
             R.string.door_voice_expand, R.string.door_voice_collapse
+        )
+        setupCollapsibleSection(
+            "turn_header", "turn_body", "turn_toggle",
+            R.string.turn_voice_expand, R.string.turn_voice_collapse
         )
         findViewById<View>(R.id.tvVoiceModeTts).setOnClickListener {
             selectVoiceMode(CarStateVoice.VOICE_MODE_TTS)
@@ -293,6 +301,32 @@ class SettingsDialog(context: Context) : Dialog(context) {
             applyCarVoiceAvailability()
             android.widget.Toast.makeText(
                 context, context.getString(R.string.door_voice_reset_done),
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+        }
+        (findViewByTag("turn_reset") as? TextView)?.setOnClickListener {
+            val appCtx = context.applicationContext
+            CarStateVoice.setTurnVoiceEnabled(appCtx, false)
+            CarStateVoice.setTurnVoiceText(appCtx, "left", CarStateVoice.DEFAULT_TURN_VOICE_LEFT)
+            CarStateVoice.setTurnVoiceText(appCtx, "right", CarStateVoice.DEFAULT_TURN_VOICE_RIGHT)
+            updatingCarVoiceUi = true
+            edTurnVoiceLeft.setText(CarStateVoice.DEFAULT_TURN_VOICE_LEFT)
+            edTurnVoiceRight.setText(CarStateVoice.DEFAULT_TURN_VOICE_RIGHT)
+            updatingCarVoiceUi = false
+            applyCarVoiceAvailability()
+            android.widget.Toast.makeText(
+                context, context.getString(R.string.turn_voice_reset_done),
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+        }
+        (findViewByTag("turn_enable_row") as? View)?.setOnClickListener {
+            val appCtx = context.applicationContext
+            val next = !CarStateVoice.isTurnVoiceEnabled(appCtx)
+            CarStateVoice.setTurnVoiceEnabled(appCtx, next)
+            applyCarVoiceAvailability()
+            android.widget.Toast.makeText(
+                context,
+                context.getString(if (next) R.string.turn_voice_on else R.string.turn_voice_off),
                 android.widget.Toast.LENGTH_SHORT
             ).show()
         }
@@ -1206,6 +1240,19 @@ class SettingsDialog(context: Context) : Dialog(context) {
                 )
                 else -> ""
             }
+            val turnLeftWant = CarStateVoice.turnVoiceText(appCtx, "left")
+            if (edTurnVoiceLeft.text.toString() != turnLeftWant) edTurnVoiceLeft.setText(turnLeftWant)
+            val turnRightWant = CarStateVoice.turnVoiceText(appCtx, "right")
+            if (edTurnVoiceRight.text.toString() != turnRightWant) edTurnVoiceRight.setText(turnRightWant)
+            val turnOn = CarStateVoice.isTurnVoiceEnabled(appCtx)
+            (findViewByTag("turn_status") as? TextView)?.text = context.getString(
+                if (turnOn) R.string.turn_voice_on else R.string.turn_voice_off
+            )
+            val turnEnabled = turnOn && !useAudio && !off
+            for (et in listOf(edTurnVoiceLeft, edTurnVoiceRight)) {
+                et.isEnabled = turnEnabled
+                et.alpha = if (turnEnabled) 1f else 0.55f
+            }
             val gearHint = when {
                 off -> R.string.gear_voice_off_hint
                 useAudio && mode == CarStateVoice.VOICE_MODE_TTS && ttsAvailable == false ->
@@ -1227,8 +1274,15 @@ class SettingsDialog(context: Context) : Dialog(context) {
                 useAudio -> R.string.auto_hold_voice_audio_hint
                 else -> R.string.auto_hold_voice_hint
             }
+            val turnHint = when {
+                off -> R.string.turn_voice_off_hint
+                !turnOn -> R.string.turn_voice_disabled_hint
+                useAudio -> R.string.turn_voice_audio_hint
+                else -> R.string.turn_voice_hint
+            }
             findViewById<TextView>(R.id.tvGearVoiceHint)?.text = context.getString(gearHint)
             (findViewByTag("door_hint") as? TextView)?.text = context.getString(doorHint)
+            (findViewByTag("turn_hint") as? TextView)?.text = context.getString(turnHint)
             findViewById<TextView>(R.id.tvAutoHoldVoiceHint)?.text = context.getString(holdHint)
         } finally {
             updatingCarVoiceUi = false
@@ -1255,6 +1309,23 @@ class SettingsDialog(context: Context) : Dialog(context) {
             override fun afterTextChanged(s: android.text.Editable?) {
                 if (updatingCarVoiceUi) return
                 CarStateVoice.setGearVoiceText(appCtx, gear, s?.toString().orEmpty())
+            }
+        })
+        return et
+    }
+
+    /** 转向语音文字输入框：加载已保存值，编辑即保存（默认空串，留空不播报） */
+    private fun bindTurnVoiceField(tag: String, direction: String): EditText {
+        val appCtx = context.applicationContext
+        val et = findViewByTag(tag) as? EditText
+            ?: error("missing view tag: $tag")
+        et.setText(CarStateVoice.turnVoiceText(appCtx, direction))
+        et.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: android.text.Editable?) {
+                if (updatingCarVoiceUi) return
+                CarStateVoice.setTurnVoiceText(appCtx, direction, s?.toString().orEmpty())
             }
         })
         return et
@@ -1501,6 +1572,18 @@ class SettingsDialog(context: Context) : Dialog(context) {
         }
         findViewById<TextView>(R.id.btnResetGearVoice).setTextColor(p.value)
         findViewById<TextView>(R.id.btnResetAutoHoldVoice).setTextColor(p.value)
+        (findViewByTag("turn_reset") as? TextView)?.setTextColor(p.value)
+        (findViewByTag("turn_title") as? TextView)?.setTextColor(p.label)
+        (findViewByTag("turn_toggle") as? TextView)?.setTextColor(p.value)
+        (findViewByTag("turn_hint") as? TextView)?.setTextColor(p.value)
+        (findViewByTag("turn_enable_label") as? TextView)?.setTextColor(p.label)
+        (findViewByTag("turn_status") as? TextView)?.setTextColor(p.value)
+        (findViewByTag("turn_left_label") as? TextView)?.setTextColor(p.label)
+        (findViewByTag("turn_right_label") as? TextView)?.setTextColor(p.label)
+        for (et in listOf(edTurnVoiceLeft, edTurnVoiceRight)) {
+            et.setTextColor(p.label)
+            et.background = editBg
+        }
         findViewById<TextView>(R.id.groupTitleGearVoice).setTextColor(p.label)
         findViewById<TextView>(R.id.tvGearVoiceHint).setTextColor(p.value)
         renderCarVoiceMode()

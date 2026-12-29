@@ -35,7 +35,6 @@ import com.nui.launcher.AutoReturn
 import com.nui.launcher.car.CarAudioSourceController
 import com.nui.launcher.car.AudioSourceTracker
 import com.nui.launcher.car.CarPlaySession
-import com.nui.launcher.car.CarTurnCamera
 import com.nui.launcher.UiTheme
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -51,7 +50,6 @@ import kotlin.math.min
 import com.nui.launcher.NuiToast
 import com.nui.launcher.R
 import com.nui.launcher.settings.KeyMapMusicToggle
-import com.nui.launcher.voice.NuiTts
 
 /**
  * 右侧音乐区：通过 MediaSession 读取当前正在播放的歌曲（标题/艺术家/封面/歌词），
@@ -103,10 +101,6 @@ class MusicHost(
 
     /** 由视频播放触发的暂停；只有这种情况才在关闭视频后自动恢复 */
     @Volatile private var videoPausedMusic = false
-
-    /** 由左右转向盲区画面触发的暂停；盲区结束（且无其它占用）后恢复 */
-    @Volatile private var cameraPausedMusic = false
-    private var cameraResumeRunnable: Runnable? = null
 
     /**
      * UI 挂起：视频播放器（复用音乐窗口）激活期间置 true，此时 renderPlaying/renderEmpty
@@ -203,8 +197,6 @@ class MusicHost(
     }
 
     private fun pauseForTts() {
-        // 音乐已被转向盲区暂停：这次播报不接管，避免播报结束把音乐在盲区期间放出来
-        if (cameraPausedMusic) return
         val c = currentController ?: return
         val st = c.playbackState ?: return
         // 已在暂停态：这次播报不改动它，也不在结束后恢复（保持用户原有状态）
@@ -223,16 +215,6 @@ class MusicHost(
         // 与「用户按播放按钮」同路径：先清暂停标志，再 play()
         if (carPlaySuppressed) {
             Log.i(TAG, "播报结束：CarPlay 屏蔽中，不恢复音乐")
-            return
-        }
-        if (cameraPausedMusic) {
-            Log.i(TAG, "播报结束：转向盲区仍暂停，由盲区结束恢复")
-            return
-        }
-        if (CarTurnCamera.currentSignal() != CarTurnCamera.NONE) {
-            // 播报结束但盲区仍在显示：把恢复权交给盲区结束，避免音乐在摄像头画面期间放出或永久丢失恢复
-            cameraPausedMusic = true
-            Log.i(TAG, "播报结束：转向盲区占用中，延后到盲区结束恢复")
             return
         }
         userPaused = false
@@ -267,59 +249,6 @@ class MusicHost(
         cancelAllAuto()
         runCatching { currentController?.transportControls?.play() }
         Log.i(TAG, "视频结束：恢复音乐")
-    }
-
-    /**
-     * 左右转向盲区画面出现时暂停音乐：仅当音乐正在播放才暂停并记录，盲区结束后由 [resumeAfterCamera] 恢复。
-     * 与其它暂停同路径（userPause + transportControls.pause），避免 maybeAutoResume 自动救活。
-     */
-    fun pauseForCamera() {
-        cameraResumeRunnable?.let { handler.removeCallbacks(it) }
-        cameraResumeRunnable = null
-        if (cameraPausedMusic) return
-        val c = currentController ?: return
-        val st = c.playbackState ?: return
-        if (st.state != PlaybackState.STATE_PLAYING) return
-        userPause()
-        runCatching { c.transportControls.pause() }
-        cameraPausedMusic = true
-        Log.i(TAG, "转向盲区开始：暂停音乐 ${c.packageName}")
-    }
-
-    /** 左右转向盲区结束后恢复被盲区暂停的音乐；若 NUI 语音仍在播报则等播报结束再恢复。 */
-    fun resumeAfterCamera() {
-        if (!cameraPausedMusic) return
-        cameraResumeRunnable?.let { handler.removeCallbacks(it) }
-        lateinit var attempt: Runnable
-        attempt = Runnable {
-            if (!cameraPausedMusic) return@Runnable
-            if (CarTurnCamera.currentSignal() != CarTurnCamera.NONE) return@Runnable
-            if (carPlaySuppressed) {
-                cameraPausedMusic = false
-                cameraResumeRunnable = null
-                Log.i(TAG, "转向盲区结束：CarPlay 屏蔽中，不恢复音乐")
-                return@Runnable
-            }
-            if (uiSuspended) {
-                cameraPausedMusic = false
-                cameraResumeRunnable = null
-                Log.i(TAG, "转向盲区结束：视频占用中，不恢复音乐")
-                return@Runnable
-            }
-            if (ttsPausedMusic || NuiTts.isSpeaking()) {
-                cameraResumeRunnable = attempt
-                handler.postDelayed(attempt, 250L)
-                return@Runnable
-            }
-            cameraPausedMusic = false
-            cameraResumeRunnable = null
-            userPaused = false
-            cancelAllAuto()
-            runCatching { currentController?.transportControls?.play() }
-            Log.i(TAG, "转向盲区结束：恢复音乐")
-        }
-        cameraResumeRunnable = attempt
-        attempt.run()
     }
 
     /** 由语音助手唤醒触发的暂停；只有这种情况才在语音窗口消失后自动恢复 */
@@ -1955,6 +1884,23 @@ class MusicHost(
         }
     }
 
+    /**
+     * 左右转向盲区期间隐藏桌面歌词浮窗：不停止音乐，仅摘掉歌词 overlay；
+     * 结束后取消屏蔽，若音乐仍在播放且「显示桌面歌词」开启则自动恢复。
+     */
+    fun setCameraLyricHidden(hidden: Boolean) {
+        if (globalCameraLyricBlocked == hidden) return
+        globalCameraLyricBlocked = hidden
+        if (hidden) {
+            Log.i(LSYNC, "FLOAT 转向盲区：隐藏桌面歌词（音乐不暂停）")
+            globalFloatOwner?.hideLyricFloat()
+            hideLyricFloat()
+        } else {
+            Log.i(LSYNC, "FLOAT 转向盲区结束：按播放状态和桌面歌词开关恢复")
+            updateLyricFloat()
+        }
+    }
+
     fun setFloatAreaVisible(v: Boolean) {
         val was = desktopVisible
         desktopVisible = v
@@ -2260,6 +2206,8 @@ class MusicHost(
     private fun updateLyricFloat() {
         // 无悬浮窗权限且已失败过一次：本次桌面停留期间直接跳过，别让 100ms 定时刷新反复抛异常
         if (lyricFloatDenied) return
+        // 转向盲区画面期间强制隐藏桌面歌词；音乐仍继续播放，结束时再按开关/播放态恢复
+        if (globalCameraLyricBlocked) { hideLyricFloat(); return }
         // 窗口已被另一个 MusicHost 实例接管（进程内只允许一个歌词窗）：本地引用作废，按需重建。
         // 必须先做这一步再判断 owner：否则自己的旧窗体被新主人摘掉后引用还非空，
         // 下次轮到自己当主人时不会重建，歌词窗就再也不出现了。
@@ -2653,6 +2601,8 @@ class MusicHost(
         private var globalFloatView: FrameLayout? = null
         /** 进程内唯一歌词窗的当前主人：只允许它 add/update/remove，避免多实例互相抢窗导致闪烁 */
         private var globalFloatOwner: MusicHost? = null
+        /** 左右转向盲区画面显示期间临时屏蔽桌面歌词浮窗（音乐继续播放，盲区结束后按开关/播放态恢复） */
+        @Volatile private var globalCameraLyricBlocked = false
         private const val TAG = "MusicHost"
         /** 歌词同步诊断专用 tag：adb logcat -s NUI.LyricSync（真机日志请按此过滤） */
         private const val LSYNC = "NUI.LyricSync"
