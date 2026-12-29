@@ -341,6 +341,41 @@ object CarProps {
         }
     }
 
+    /**
+     * 调用原厂 CarAudioManagerEx.setAudioMute(muteId, mode, showflags)。
+     * 原厂 Power 键关闭音频就是 muteId=1(AUDIO_MUTE_ID_AV)、mode=1、showflags=0，
+     * 会标记 AV/媒体路径静音并执行 AudioSystem.setMasterMute(true)，不改当前音频源。
+     */
+    fun setAudioMute(ctx: Context, muteId: Int, mode: Int, showflags: Int = 0): Boolean {
+        val svc = manager(ctx, AUDIO) ?: return false
+        return try {
+            val method = svc.javaClass.getMethod(
+                "setAudioMute",
+                Int::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType
+            )
+            method.invoke(svc, muteId, mode, showflags)
+            Log.i(TAG, "setAudioMute id=$muteId mode=$mode showflags=$showflags")
+            true
+        } catch (t: Throwable) {
+            note("setAudioMute($muteId,$mode,$showflags) 失败：${rootCause(t)}")
+            false
+        }
+    }
+
+    /** 读取原厂静音位状态；失败返回 null */
+    fun getAudioMuteStatus(ctx: Context, muteId: Int): Boolean? {
+        val svc = manager(ctx, AUDIO) ?: return null
+        return try {
+            svc.javaClass.getMethod("getAudioMuteStatus", Int::class.javaPrimitiveType)
+                .invoke(svc, muteId) as? Boolean
+        } catch (t: Throwable) {
+            note("getAudioMuteStatus($muteId) 失败：${rootCause(t)}")
+            null
+        }
+    }
+
     /** 给 USB 断电再上电一次（CarPlay 连接前自动重枚举用），成功返回 true */
     @Synchronized
     fun cycleUsbPower(ctx: Context): Boolean {

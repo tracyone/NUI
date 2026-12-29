@@ -10,11 +10,13 @@ import com.nui.launcher.video.VideoHost
 /**
  * 仅用于按键映射 ACTION_MUSIC_TOGGLE 的暂停/播放逻辑，不影响普通播放/暂停入口。
  *
- * 音频源不再在暂停瞬间读取/保存：由桌面音乐区的 AudioSourceTracker 持续记录当前车机音频源。
- * 暂停操作：暂停正在播放的视频/音乐；若当前是原厂在线音乐（QQ音乐/听伴），先通过其 DuerOSReceiver
- *          发送真正的 PAUSE 命令，再把输出路由切到空（LAS_UNKNOWN）。
- * 播放操作：读取 AudioSourceTracker 的记录 → 恢复该 LAS；原厂在线音乐再补发 PLAY 恢复播放；
- *          若记录的是我的音乐（LAS_USB）则播放绑定音乐，其他音频源不触发绑定音乐。
+ * 音频源由桌面音乐区的 AudioSourceTracker 持续记录，暂停瞬间再保存一份快照。
+ * 非“我的音乐”音频源：
+ *   暂停：记录当前音频源 → 执行原厂 Power 键关闭音频的处理（AV 静音，不改音频源）
+ *   播放：恢复暂停前记录的音频源 → 取消 Power 键音频静音
+ * “我的音乐”（LAS_USB）逻辑保持不变：
+ *   暂停：暂停绑定音乐并把输出路由切到空（LAS_UNKNOWN）
+ *   播放：恢复 LAS_USB 并播放绑定音乐
  */
 object KeyMapMusicToggle {
     private const val TAG = "NUI.KeyMapToggle"
@@ -23,8 +25,11 @@ object KeyMapMusicToggle {
     private var pausedVideo = false
     private var pausedMusic = false
 
-    /** 命令代次：快速暂停/播放或音源切换时丢弃过期的“切空”动作 */
-    private var commandGeneration = 0
+    /** 暂停瞬间记录的车机音频源 LAS */
+    private var pausedSource: Int? = null
+
+    /** 本次暂停是否针对非“我的音乐”的外部音源（外部音源用 Power AV 静音暂停） */
+    private var pausedExternal = false
 
     /** 供桌面音频源卡片同步播放/暂停按钮图标 */
     var onPausedChanged: ((Boolean) -> Unit)? = null
@@ -32,12 +37,17 @@ object KeyMapMusicToggle {
     fun isPaused(): Boolean = pausedByKeyMap
 
     /** 车机主音频源已真正切换：新音频源视为正在播放，清掉旧的暂停态 */
-    fun onAudioSourceChanged(source: Int?) {
-        commandGeneration++
+    fun onAudioSourceChanged(ctx: Context, source: Int?) {
         if (!pausedByKeyMap) return
+        if (pausedExternal) {
+            val ok = CarAudioSourceController.setPowerKeyAudioMuted(ctx.applicationContext, false)
+            Log.i(TAG, "音频源已切换：取消按键映射设置的 Power 静音 ok=$ok")
+        }
         pausedByKeyMap = false
         pausedVideo = false
         pausedMusic = false
+        pausedExternal = false
+        pausedSource = null
         notifyPausedChanged()
     }
 
@@ -45,9 +55,63 @@ object KeyMapMusicToggle {
         onPausedChanged?.invoke(pausedByKeyMap)
     }
 
+    /**
+     * 手动点击“我的音乐”播放按钮时调用：若之前是按键映射暂停了“我的音乐”
+     * （音频源被切到 LAS_UNKNOWN），先把音频源恢复回来并清掉按键映射暂停态。
+     * 普通手动暂停/播放路径不改变音频源，这里仅在按键映射暂停态下做补偿。
+     */
+    fun onMyMusicManualPlay(ctx: Context) {
+        if (pausedExternal) return
+        val appCtx = ctx.applicationContext
+        if (CarAudioSourceController.isPowerKeyAudioMuted(appCtx) == true) {
+            val unmuteOk = CarAudioSourceController.setPowerKeyAudioMuted(appCtx, false)
+            Log.i(TAG, "手动播放我的音乐：取消残留 Power 键静音 ok=$unmuteOk")
+        }
+        if (!pausedByKeyMap) return
+        val source = pausedSource
+            ?.takeIf { it != AudioSourceTracker.LAS_UNKNOWN }
+            ?: AudioSourceTracker.current
+                ?.takeIf { it != AudioSourceTracker.LAS_UNKNOWN }
+            ?: AudioSourceTracker.LAS_USB
+        val ok = CarAudioSourceController.restorePausedSource(ctx.applicationContext, source)
+        Log.i(TAG, "手动播放我的音乐：恢复按键映射暂停前的音频源 LAS=$source ok=$ok")
+        pausedByKeyMap = false
+        pausedVideo = false
+        pausedMusic = false
+        pausedExternal = false
+        pausedSource = null
+        notifyPausedChanged()
+    }
+
+    /**
+     * 绑定音乐在任何入口（上下首、语音点歌、App 自身恢复等）进入播放态时兜底：
+     * 如果此前是按键映射把“我的音乐”暂停并切到了 LAS_UNKNOWN，这里恢复音频源并清掉暂停态，
+     * 避免按键映射状态残留导致下一次按键变成“播放”而不是“暂停”。
+     */
+    fun onMyMusicPlaybackStarted(ctx: Context) {
+        if (!pausedByKeyMap || pausedExternal) return
+        val appCtx = ctx.applicationContext
+        val source = pausedSource
+            ?.takeIf { it != AudioSourceTracker.LAS_UNKNOWN }
+            ?: AudioSourceTracker.current
+                ?.takeIf { it != AudioSourceTracker.LAS_UNKNOWN }
+            ?: AudioSourceTracker.LAS_USB
+        val ok = CarAudioSourceController.restorePausedSource(appCtx, source)
+        Log.i(TAG, "我的音乐进入播放态：恢复按键映射暂停前的音频源 LAS=$source ok=$ok")
+        pausedByKeyMap = false
+        pausedVideo = false
+        pausedMusic = false
+        pausedExternal = false
+        pausedSource = null
+        notifyPausedChanged()
+    }
+
     fun toggle(context: Context, music: MusicHost?, video: VideoHost?) {
         val appCtx = context.applicationContext
-        if (pausedByKeyMap) {
+        val source = AudioSourceTracker.current
+        val external = AudioSourceTracker.isExternal(source)
+        // 我的音乐/无源场景：按键映射自己的暂停态优先走完整恢复流程
+        if (!external && pausedByKeyMap) {
             playOperation(appCtx, music, video)
             return
         }
@@ -55,16 +119,34 @@ object KeyMapMusicToggle {
         if (video != null && video.isActive()) {
             if (video.isPlayingForKeyMap()) {
                 pauseOperation(appCtx, music, video, videoActive = true)
+            } else if (pausedByKeyMap) {
+                playOperation(appCtx, music, video)
             } else {
                 video.togglePlay()
             }
             return
         }
-        // 音频区记录的车机音频源不是“我的音乐”：优先暂停/恢复该外部音频源，
-        // 不被暂停态的音乐会话抢走“播放”动作。
-        val source = AudioSourceTracker.current
-        if (AudioSourceTracker.isExternal(source)) {
-            pauseOperation(appCtx, music, video, videoActive = false)
+        // 非“我的音乐”以原厂 Power 的 AV 静音位作为实际暂停状态：
+        // 已静音则恢复音频源并取消静音，未静音才记录音频源后执行 Power 静音。
+        // 这样即使 NUI 重启、用户先按过 Power，或暂停后硬件 Power 又切回播放，状态也不会反。
+        if (external) {
+            when (CarAudioSourceController.isPowerKeyAudioMuted(appCtx)) {
+                true -> {
+                    if (pausedByKeyMap) {
+                        playOperation(appCtx, music, video)
+                    } else {
+                        resumeExternalFromPowerMute(appCtx, source)
+                    }
+                }
+                false -> pauseOperation(appCtx, music, video, videoActive = false)
+                null -> {
+                    if (pausedByKeyMap) {
+                        playOperation(appCtx, music, video)
+                    } else {
+                        pauseOperation(appCtx, music, video, videoActive = false)
+                    }
+                }
+            }
             return
         }
         if (music != null && music.isPlayingForKeyMap()) {
@@ -90,13 +172,13 @@ object KeyMapMusicToggle {
         video: VideoHost?,
         videoActive: Boolean,
     ) {
+        val source = AudioSourceTracker.current
+        val external = AudioSourceTracker.isExternal(source)
         pausedByKeyMap = true
         pausedVideo = false
         pausedMusic = false
-        notifyPausedChanged()
-        val source = AudioSourceTracker.current
-        val onlineMode = AudioSourceTracker.onlineMode
-        val gen = ++commandGeneration
+        pausedExternal = external
+        pausedSource = source
         if (videoActive && video != null && video.isActive() && video.isPlayingForKeyMap()) {
             video.pause()
             pausedVideo = true
@@ -107,50 +189,51 @@ object KeyMapMusicToggle {
         } else {
             Log.i(TAG, "暂停操作：无 NUI 媒体在播放")
         }
-        if (source == AudioSourceTracker.LAS_ONLINEMUSIC &&
-            CarAudioSourceController.canControlOnlineMusic(onlineMode)
-        ) {
-            // 先让原厂在线音乐 App 真正暂停（DuerOSReceiver），等它处理完再切空输出路由
-            val sent = CarAudioSourceController.sendOnlineMusicCommand(
-                ctx, onlineMode, "PAUSE", ordered = true
-            ) {
-                if (gen != commandGeneration) {
-                    Log.i(TAG, "暂停操作：忽略过期的切空回调")
-                    return@sendOnlineMusicCommand
-                }
-                val ok = CarAudioSourceController.silenceOutput(ctx)
-                Log.i(TAG, "暂停操作：在线音乐已暂停，音频源切到空 ok=$ok")
-            }
-            if (!sent) {
-                val ok = CarAudioSourceController.silenceOutput(ctx)
-                Log.i(TAG, "暂停操作：在线音乐暂停命令发送失败，直接切空 ok=$ok")
-            }
-        } else {
-            val ok = CarAudioSourceController.silenceOutput(ctx)
-            Log.i(TAG, "暂停操作：音频源切到空(LAS_UNKNOWN) ok=$ok")
+        if (external) {
+            // 非“我的音乐”：记录音频源后复刻原厂 Power 键关闭音频的处理。
+            val ok = CarAudioSourceController.setPowerKeyAudioMuted(ctx, true)
+            Log.i(TAG, "暂停操作：记录音频源 LAS=$source，执行 Power 键关闭音频 ok=$ok")
+            notifyPausedChanged()
+            return
         }
+        // “我的音乐”保持原有逻辑：输出路由切到空（LAS_UNKNOWN）。
+        val ok = CarAudioSourceController.silenceOutput(ctx)
+        Log.i(TAG, "暂停操作：音频源切到空(LAS_UNKNOWN) ok=$ok")
+        notifyPausedChanged()
+    }
+
+    /** 外部音源已经处于 Power AV 静音：按“播放”处理，恢复音频源后取消静音 */
+    private fun resumeExternalFromPowerMute(ctx: Context, source: Int?) {
+        val routeOk = source?.let { CarAudioSourceController.restorePausedSource(ctx, it) } ?: false
+        val unmuteOk = CarAudioSourceController.setPowerKeyAudioMuted(ctx, false)
+        Log.i(
+            TAG,
+            "播放操作：检测到外部音源 LAS=${source ?: "unknown"} 已处于 Power AV 静音，" +
+                "恢复音频源 ok=$routeOk，取消静音 ok=$unmuteOk"
+        )
+        notifyPausedChanged()
     }
 
     private fun playOperation(ctx: Context, music: MusicHost?, video: VideoHost?) {
-        // 读取桌面音乐区持续记录的当前音频源，而不是使用暂停瞬间的快照
-        val source = AudioSourceTracker.current
-        val onlineMode = AudioSourceTracker.onlineMode
+        // 使用暂停时记录的音频源；若没有快照则回退到持续跟踪的当前音频源。
+        val source = pausedSource ?: AudioSourceTracker.current
         val wasVideo = pausedVideo
         val wasMusic = pausedMusic
-        ++commandGeneration // 取消尚未执行的暂停切空回调
+        val wasExternal = pausedExternal
         pausedByKeyMap = false
         pausedVideo = false
         pausedMusic = false
-        notifyPausedChanged()
+        pausedExternal = false
+        pausedSource = null
 
         val routeOk = source?.let { CarAudioSourceController.restorePausedSource(ctx, it) } ?: false
         Log.i(TAG, "播放操作：恢复音频源 LAS=${source ?: "unknown"} ok=$routeOk")
-        if (source == AudioSourceTracker.LAS_ONLINEMUSIC &&
-            CarAudioSourceController.canControlOnlineMusic(onlineMode)
-        ) {
-            val sent = CarAudioSourceController.sendOnlineMusicCommand(ctx, onlineMode, "PLAY")
-            Log.i(TAG, "播放操作：恢复在线音乐播放 onlineMode=$onlineMode sent=$sent")
+        val avMuted = CarAudioSourceController.isPowerKeyAudioMuted(ctx) == true
+        if (wasExternal || avMuted) {
+            val unmuteOk = CarAudioSourceController.setPowerKeyAudioMuted(ctx, false)
+            Log.i(TAG, "播放操作：取消 Power 键音频静音 ok=$unmuteOk")
         }
+        notifyPausedChanged()
 
         if (wasVideo && video != null && video.isActive()) {
             if (!video.isPlayingForKeyMap()) video.play()

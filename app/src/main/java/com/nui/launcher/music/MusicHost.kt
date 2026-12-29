@@ -537,6 +537,10 @@ class MusicHost(
                 lastRenderState = st
                 refresh()
             }
+            if (st == PlaybackState.STATE_PLAYING) {
+                // 任何入口让绑定音乐真正开始播放时，兜底清掉按键映射的“我的音乐”暂停态/恢复音频源
+                KeyMapMusicToggle.onMyMusicPlaybackStarted(context.applicationContext)
+            }
             // 酷我车机版等退后台会自动暂停播放：非用户主动暂停且绑定 App 不在前台 → 延迟自动恢复
             if (st == PlaybackState.STATE_PAUSED) maybeAutoResume()
         }
@@ -613,7 +617,7 @@ class MusicHost(
 
     fun start() {
         AudioSourceTracker.onChange = { source ->
-            KeyMapMusicToggle.onAudioSourceChanged(source)
+            KeyMapMusicToggle.onAudioSourceChanged(context, source)
             if (AudioSourceTracker.isExternal(source)) pauseForExternalAudioSource()
             refresh()
         }
@@ -899,7 +903,9 @@ class MusicHost(
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         })
-        val paused = KeyMapMusicToggle.isPaused()
+        // 外部音源卡片只认原厂 Power AV 静音位，避免硬件 Power 状态变化后使用过期的内存标记
+        val paused = CarAudioSourceController.isPowerKeyAudioMuted(context)
+            ?: KeyMapMusicToggle.isPaused()
         val pauseBtn = playBtn(
             if (paused) android.R.drawable.ic_media_play else android.R.drawable.ic_media_pause,
         ) {
@@ -913,8 +919,8 @@ class MusicHost(
         ))
         container.setTag(R.id.tag_lyric_view, null)
         container.setTag(R.id.tag_lyric_lines, null)
-        // 负一屏音乐区也不保留旧歌曲信息
-        onMinusMusic?.invoke("", "", null, false)
+        // 负一屏音乐区不保留旧歌曲信息，但播放/暂停按钮状态同步当前外部音源
+        onMinusMusic?.invoke("", "", null, !paused)
         emitMinusLyric("", "")
     }
 
@@ -1393,6 +1399,7 @@ class MusicHost(
      * 拉回桌面后再补一次 play。进程内对同一个 App 只自动拉起一次，避免点一次弹一次。
      */
     private fun playOrPrime(c: MediaController) {
+        KeyMapMusicToggle.onMyMusicManualPlay(context.applicationContext)
         prepareAudioSourceForFirstPlay()
         userPaused = false
         c.transportControls.play()
@@ -1732,6 +1739,12 @@ class MusicHost(
      *  无会话（首次安装/音乐 App 没启动）→ 与桌面音乐启动卡一致：
      *    未授予通知使用权 → 先弹权限申请；已授权 → 拉起绑定的音乐 App。 */
     fun onPlayPressed() {
+        // 外部音源下桌面显示外部音源卡片，负一屏按钮也走同一套暂停/恢复逻辑
+        val source = AudioSourceTracker.current
+        if (AudioSourceTracker.isExternal(source)) {
+            KeyMapMusicToggle.toggle(context, this, null)
+            return
+        }
         val c = currentController
         if (c != null) { togglePlay(); return }
         // 没有会话时按播放会拉起绑定音乐 App，也算一次播放尝试
@@ -1747,6 +1760,7 @@ class MusicHost(
                 userPause()
                 c.transportControls.pause()
             } else {
+                KeyMapMusicToggle.onMyMusicManualPlay(context.applicationContext)
                 prepareAudioSourceForFirstPlay()
                 userPaused = false
                 c.transportControls.play()

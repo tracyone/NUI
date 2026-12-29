@@ -151,6 +151,24 @@ object CarAudioSourceController {
         }
     }
 
+    /** 原厂 AUDIO_MUTE_ID_AV，Power 键关闭音频使用的静音位 */
+    private const val MUTE_ID_AV = 1
+
+    /**
+     * 按键映射非“我的音乐”音源暂停/播放专用：复刻原厂 Power 键的关闭音频处理。
+     * CarAudioServiceEx 收到 setAudioMute(1, 1, 0) 后标记 AV 静音位和媒体路径，
+     * 并执行 AudioSystem.setMasterMute(true)，不会改变当前音频源。
+     */
+    fun setPowerKeyAudioMuted(ctx: Context, muted: Boolean): Boolean {
+        val ok = CarProps.setAudioMute(ctx, MUTE_ID_AV, if (muted) 1 else 0, 0)
+        Log.i(TAG, "Power 键音频处理：AV mute=${if (muted) 1 else 0} ok=$ok")
+        return ok
+    }
+
+    /** 当前 AV 静音位是否已置位；读不到返回 null */
+    fun isPowerKeyAudioMuted(ctx: Context): Boolean? =
+        CarProps.getAudioMuteStatus(ctx, MUTE_ID_AV)
+
     /** 按键映射暂停/播放专用：恢复到暂停前记录的 LAS 音频源 */
     fun restorePausedSource(ctx: Context, las: Int): Boolean {
         val ok = CarProps.setAudioSource(ctx, las)
