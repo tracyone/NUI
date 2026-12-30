@@ -2765,31 +2765,24 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
-    /** 检查定位权限并获取最后已知位置，传给天气模块 */
+    /** 检查定位权限；已授权则立即按当前位置刷新一次天气，后续由 30 分钟定时刷新顺带取定位 */
     private fun tryLoadLocation() {
-        if (checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(android.Manifest.permission.ACCESS_COARSE_LOCATION), 1001)
+        if (!WeatherFetcher.hasLocationPermission(this)) {
+            WeatherFetcher.markLocationPermissionRequested(this)
+            requestPermissions(WeatherFetcher.LOCATION_PERMISSIONS, 1001)
             return
         }
-        val lm = getSystemService(android.content.Context.LOCATION_SERVICE) as android.location.LocationManager
-        val location = runCatching {
-            lm.getProviders(true).asSequence()
-                .mapNotNull { lm.getLastKnownLocation(it) }
-                .maxByOrNull { it.time }
-        }.getOrNull()
-        if (location != null) {
-            val lat = location.latitude
-            val lon = location.longitude
-            // 用内置城市经纬度匹配表获取城市名（无需网络逆地理编码）
-            val city = weatherFetcher.nearestCity(lat, lon)
-            weatherFetcher.setLocation(lat, lon, city)
-            weatherFetcher.fetch(force = true)
+        if (WeatherFetcher.shouldRequestPreciseLocation(this)) {
+            WeatherFetcher.markLocationPermissionRequested(this)
+            requestPermissions(WeatherFetcher.LOCATION_PERMISSIONS, 1001)
+            return
         }
+        weatherFetcher.fetch(force = true)
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == 1001 && grantResults.isNotEmpty() && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+        if (requestCode == 1001 && WeatherFetcher.hasLocationPermission(this)) {
             tryLoadLocation()
         }
     }

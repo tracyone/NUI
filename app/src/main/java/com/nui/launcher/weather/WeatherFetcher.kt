@@ -1,8 +1,16 @@
 package com.nui.launcher.weather
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
+import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -22,6 +30,39 @@ import kotlin.concurrent.thread
  * 每 30 分钟自动刷新一次，结果通过回调通知 UI。
  */
 class WeatherFetcher(private val context: Context) {
+
+    companion object {
+        /** 同时申请精确定位：GPS provider 需要 FINE 权限，只有 COARSE 时车机移动中拿不到 GPS 更新 */
+        val LOCATION_PERMISSIONS = arrayOf(
+            Manifest.permission.ACCESS_COARSE_LOCATION,
+            Manifest.permission.ACCESS_FINE_LOCATION,
+        )
+
+        private const val PREFS = "nui_weather"
+        private const val KEY_LOCATION_PERMISSION_REQUESTED = "location_permission_requested"
+
+        fun hasLocationPermission(ctx: Context): Boolean {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+            return ctx.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        }
+
+        fun hasPreciseLocationPermission(ctx: Context): Boolean {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+            return ctx.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        }
+
+        /** 老版本升级后只有 COARSE 权限时，再补请求一次 FINE 以启用 GPS；用户拒绝后不再反复弹窗 */
+        fun shouldRequestPreciseLocation(ctx: Context): Boolean {
+            if (!hasLocationPermission(ctx) || hasPreciseLocationPermission(ctx)) return false
+            val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            return !prefs.getBoolean(KEY_LOCATION_PERMISSION_REQUESTED, false)
+        }
+
+        fun markLocationPermissionRequested(ctx: Context) {
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putBoolean(KEY_LOCATION_PERMISSION_REQUESTED, true).apply()
+        }
+    }
 
     /** 天气源：CAR=原车百度车载接口（默认）；OPEN_METEO=NUI 之前使用的公网源（模拟器/Wi-Fi 可用） */
     enum class Source(val key: String) {
@@ -114,13 +155,81 @@ class WeatherFetcher(private val context: Context) {
 
     /** 设置位置（经纬度+城市名），设置后清缓存重新获取 */
     fun setLocation(latitude: Double, longitude: Double, name: String) {
-        if (latitude != lat || longitude != lon) {
+        if (latitude != lat || longitude != lon || name != cityName) {
             lat = latitude
             lon = longitude
             cityName = name
             cached = null
             lastFetchTime = 0
         }
+    }
+
+    /**
+     * 每次天气刷新前获取一次当前位置（不注册常驻定位监听）。
+     * 优先用最近 2 分钟内的 lastKnownLocation；否则短暂请求一次单次定位（最多等 5 秒），
+     * 失败时退回各 provider 的 lastKnownLocation，再不行就沿用旧坐标。
+     */
+    private fun updateLocationForFetch() {
+        if (!hasLocationPermission(context)) return
+        val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return
+
+        val bestLast = runCatching {
+            lm.getProviders(true).asSequence()
+                .mapNotNull { lm.getLastKnownLocation(it) }
+                .maxByOrNull { it.time }
+        }.getOrNull()
+
+        val nowNanos = SystemClock.elapsedRealtimeNanos()
+        if (bestLast != null && nowNanos - bestLast.elapsedRealtimeNanos < 2 * 60 * 1_000_000_000L) {
+            applyLocation(bestLast)
+            return
+        }
+
+        val fresh = arrayOfNulls<Location>(1)
+        val locator = Thread {
+            Looper.prepare()
+            val looper = Looper.myLooper()!!
+            val listener = object : LocationListener {
+                override fun onLocationChanged(location: Location) {
+                    synchronized(fresh) { fresh[0] = location }
+                    looper.quit()
+                }
+
+                @Deprecated("Deprecated in Java")
+                override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+
+                override fun onProviderEnabled(provider: String) {}
+
+                override fun onProviderDisabled(provider: String) {}
+            }
+            val providers = mutableListOf(LocationManager.NETWORK_PROVIDER)
+            if (hasPreciseLocationPermission(context)) providers.add(0, LocationManager.GPS_PROVIDER)
+            for (provider in providers) {
+                if (runCatching { lm.getProvider(provider) }.getOrNull() == null) continue
+                runCatching { lm.requestSingleUpdate(provider, listener, looper) }
+                    .onFailure { Log.w("NUI.Weather", "单次定位请求失败 provider=$provider: ${it.message}") }
+            }
+            Handler(looper).postDelayed({ looper.quit() }, 5_000L)
+            Looper.loop()
+            runCatching { lm.removeUpdates(listener) }
+        }.apply {
+            name = "NUI-WeatherLocation"
+            isDaemon = true
+            start()
+        }
+        runCatching { locator.join(5_500L) }
+        val located = synchronized(fresh) { fresh[0] } ?: bestLast
+        if (located != null) applyLocation(located)
+    }
+
+    private fun applyLocation(location: Location) {
+        val newLat = location.latitude
+        val newLon = location.longitude
+        if (newLat == 0.0 && newLon == 0.0) return
+        lat = newLat
+        lon = newLon
+        cityName = nearestCity(newLat, newLon)
+        Log.d("NUI.Weather", "刷新前定位: city=$cityName lat=${"%.4f".format(Locale.US, newLat)} lon=${"%.4f".format(Locale.US, newLon)}")
     }
 
     /** 刷新间隔：30 分钟 */
@@ -137,7 +246,7 @@ class WeatherFetcher(private val context: Context) {
         }
     }
 
-    /** 启动定时刷新 */
+    /** 启动定时刷新（每次刷新前顺带取一次定位） */
     fun start() {
         fetch(force = false)
         handler.removeCallbacks(refreshRunnable)
@@ -174,6 +283,7 @@ class WeatherFetcher(private val context: Context) {
         val source = Source.current(context)
 
         thread {
+            updateLocationForFetch()
             var info: WeatherInfo? = null
             try {
                 when (source) {

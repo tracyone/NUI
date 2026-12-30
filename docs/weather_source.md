@@ -25,6 +25,16 @@
 1. 待签串段之间**不能加 `&`**，加了服务端回 `100120 sign error`。
 2. `crd` 必须是 **BD09** 坐标。`BaiduWeatherApi.wgs84ToBd09()` 内部做了 WGS84→GCJ02→BD09 转换，调用方直接传 `LocationManager` 给的经纬度即可。
 
+## 刷新时顺带获取定位
+
+天气坐标不能只在启动时读一次：车机上该值可能是旧缓存或为空，之后车辆跨城行驶也不会变化，表现为永远显示珠海（代码里的默认坐标）。
+
+`WeatherFetcher` 不注册常驻定位监听；它保持原来的 **30 分钟刷新频率**，每次真正发起天气请求前调用 `updateLocationForFetch()` 取一次当前位置：
+
+- 有 2 分钟内的 `lastKnownLocation` 直接使用；
+- 否则短暂请求一次 GPS/网络单点定位（最多等 5 秒，需要 `ACCESS_FINE_LOCATION` 才启用 GPS；老版本升级时补请求一次，拒绝后不反复弹窗）；
+- 单点定位拿不到时退回各 provider 的 `lastKnownLocation`，再不行沿用旧坐标。
+
 ## 数据映射（百度 → WeatherInfo）
 
 | WeatherInfo 字段 | 来源 | 说明 |

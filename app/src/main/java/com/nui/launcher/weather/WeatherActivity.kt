@@ -1,9 +1,7 @@
 package com.nui.launcher.weather
 
-import android.Manifest
 import android.content.Context
 import com.nui.launcher.UiTheme
-import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
@@ -455,34 +453,20 @@ class WeatherActivity : AppCompatActivity() {
     // ===================== 定位 / 生命周期 =====================
 
     private fun loadLocationAndFetch() {
-        if (checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
-            applyLastLocation()
-        } else {
-            requestPermissions(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION), 1001)
+        if (!WeatherFetcher.hasLocationPermission(this)) {
+            WeatherFetcher.markLocationPermissionRequested(this)
+            requestPermissions(WeatherFetcher.LOCATION_PERMISSIONS, 1001)
+        } else if (WeatherFetcher.shouldRequestPreciseLocation(this)) {
+            WeatherFetcher.markLocationPermissionRequested(this)
+            requestPermissions(WeatherFetcher.LOCATION_PERMISSIONS, 1001)
         }
-        // 无权限时也先按默认城市（珠海）拉一次
+        // 无权限时按默认城市（珠海）拉一次；授权后会立即再按当前位置刷新一次
         weatherFetcher.fetch(force = true)
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == 1001 && grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-            applyLastLocation()
-        }
-    }
-
-    private fun applyLastLocation() {
-        val lm = getSystemService(Context.LOCATION_SERVICE) as android.location.LocationManager
-        val location = runCatching {
-            lm.getProviders(true).asSequence()
-                .mapNotNull { lm.getLastKnownLocation(it) }
-                .maxByOrNull { it.time }
-        }.getOrNull()
-        if (location != null) {
-            val lat = location.latitude
-            val lon = location.longitude
-            val city = weatherFetcher.nearestCity(lat, lon)
-            weatherFetcher.setLocation(lat, lon, city)
+        if (requestCode == 1001 && WeatherFetcher.hasLocationPermission(this)) {
             weatherFetcher.fetch(force = true)
         }
     }
