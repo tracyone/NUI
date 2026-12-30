@@ -161,7 +161,7 @@ CarPlay 式布局・负一屏与动态视频壁纸・高德地图深度联动・
 | 架构   | ARM 32 位（armeabi-v7a）/ ARM 64 位（arm64-v8a），按架构分包                |
 | 配套地图 | [高德地图车机版](https://auto.amap.com/)（悬浮地图与导航 / 巡航广播依赖它，NUI 不重复造地图） |
 | Root | **不需要**                                                         |
-| 权限   | 悬浮窗、通知访问（音乐控制）、粗略定位（天气）、应用查询                                    |
+| 权限   | 默认桌面、悬浮窗、无障碍服务、通知访问（音乐控制）、定位（天气）、应用查询                           |
 
 > NUI 是桌面（Launcher），安装后按 Home 键选择 NUI 为默认桌面即可。
 
@@ -189,6 +189,24 @@ adb shell getprop ro.product.cpu.abi
 
 1. Windows 车机可直接使用仓库根目录的 `nui_deploy.bat`（自动卸载旧版、清除数据、安装、抓取日志），实现全新安装验证。
 
+## 🔐 权限说明
+
+NUI 是车机桌面，部分能力依赖系统特殊权限。首次安装会弹出引导，逐项说明并带你开启以下四项（**默认桌面、显示在其他应用上层、无障碍服务、音乐通知使用权**），同时选择地图 / 音乐 App 及是否自动启动；旧版本覆盖升级时，若四项权限都已开启则不再打扰。
+
+| 权限 | 类型 | 为什么需要 |
+|---|---|---|
+| 默认桌面（HOME） | 系统角色 | 让 NUI 作为车机主屏；按 Home 键、开机或退出其他应用时回到桌面 |
+| 显示在其他应用上层（悬浮窗） | 特殊权限 | 在高德等地图 App 之上显示悬浮地图，以及桌面歌词、音乐浮窗、转向盲区联动浮窗等覆盖层 |
+| 无障碍服务 | 特殊权限 | 识别原车语音助手窗口（仅读取其界面文字以解析语音指令）和 CarPlay 前台状态（仅按包名判断，不读内容），用于悬浮地图避让、自定义语音指令、CarPlay 联动与退出语音窗后的 TTS 播报 |
+| 通知使用权 | 特殊权限 | 读取音乐 App 的媒体通知（歌名、歌手、封面、播放状态），用于音乐区展示、歌词、方向盘按键控制和外部音源识别 |
+| 位置信息（粗略 + 精确） | 运行时权限 | 自动天气按当前位置获取所在城市；只在每 30 分钟天气刷新前临时定位一次，不注册常驻定位监听 |
+| 应用列表查询 | 普通权限 | 展示应用抽屉 / Dock、选择地图和音乐 App、检测绑定 App 是否已安装，以及语音/按键映射打开应用 |
+| 读取视频媒体 | 运行时权限 | 内置视频浏览器读取并播放本地视频（Android 13+ 使用 `READ_MEDIA_VIDEO`，旧版使用 `READ_EXTERNAL_STORAGE`） |
+| 网络与网络状态 | 普通权限 | 拉取在线天气；判断网络是否可用 |
+| 车机厂商扩展属性 | 普通权限（不弹窗） | 读取 / 控制原厂空调、车窗、档位、昼夜光感、续航与油耗等车机属性 |
+
+> 除上述权限外，NUI 不需要 Root，也不会申请通讯录、短信、相机、麦克风等无关权限。
+
 ## 🔨 从源码构建
 
 前置条件：
@@ -196,48 +214,38 @@ adb shell getprop ro.product.cpu.abi
 * JDK 17
 * Android SDK（在 `local.properties` 中配置 `sdk.dir`，或设置 `ANDROID_HOME` 环境变量）
 
-**一键编译所有架构**（arm32 / arm64 × debug / release，共 4 个 APK）：
+**macOS / Linux 一键编译**（`build.sh` 仅构建 release，不再支持 debug）：
 
 ```bash
-# macOS / Linux
-./build.sh
-
-# Windows
-build.bat
-```
-
-等价于 Gradle 聚合任务：`./gradlew assembleAll`
-
-**build.sh 用法**：
-
-```bash
-./build.sh                              # 默认：编译全部架构（arm32/arm64 × debug/release）
-./build.sh arm64                        # 仅 arm64（debug + release）
-./build.sh arm32 release                # 仅 arm32 release
-./build.sh arm64 debug -o ~/Desktop     # 编译 arm64 debug，并把 APK 复制到 ~/Desktop
+./build.sh                              # 默认：编译全部架构 release（arm32 + arm64）
+./build.sh arm64                        # 仅编译 arm64 release
+./build.sh arm32                        # 仅编译 arm32 release
+./build.sh arm64 -o ~/Desktop           # 编译 arm64 release，并把 APK 复制到 ~/Desktop
+./build.sh install                      # 自动识别 adb 设备架构，编译并安装 release（覆盖安装、保留数据）
+./build.sh install -c                   # 全新安装（先卸载旧包再装，设置全部重置）
+./build.sh install -s 127.0.0.1:5555    # 指定 adb 设备安装
 ./build.sh -h                           # 查看帮助
 ```
+
+Windows 下仍可使用 `build.bat` 编译（支持原有 debug / release 构建）。
 
 参数说明：
 
 | 参数 | 取值 | 说明 |
 |---|---|---|
-| `ARCH` | `all` \| `arm32` \| `arm64` | 默认 `all`（不传参数即全架构） |
-| `TYPE` | `debug` \| `release` | 默认同时编译两种 |
+| `ARCH` | `all` \| `arm32` \| `arm64` | 默认 `all`（不传参数即全架构 release）；`install` 时默认按设备 ABI 自动选择 |
+| `release` | - | 兼容保留参数；脚本现在只构建 release，传入 `debug` 会报错退出 |
+| `install` | - | 编译并 `adb install` 到设备（覆盖安装保留数据）；`-c` 为全新安装，`-s SERIAL` 指定设备 |
 | `-o DIR` | 目录路径 | 构建完成后把产物 APK 复制到指定目录（自动创建） |
 
 构建结束后自动打印产物清单（路径 / 大小 / md5），便于核对与分发。
 
-产物路径：
+产物路径（仅 release）：
 
 ```
 app/build/outputs/apk/arm64/release/app-arm64-release.apk
 app/build/outputs/apk/arm32/release/app-arm32-release.apk
-app/build/outputs/apk/arm64/debug/app-arm64-debug.apk
-app/build/outputs/apk/arm32/debug/app-arm32-debug.apk
 ```
-
-Debug 包额外包含 x86 /x86\_64 原生库，便于在 Android 模拟器上调试；Release 包仅含对应真机架构（arm64-v8a / armeabi-v7a）原生库，体积更小。
 
 ## 📚 文档与测试
 
