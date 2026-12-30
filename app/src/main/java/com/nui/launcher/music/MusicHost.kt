@@ -683,16 +683,45 @@ class MusicHost(
     }
 
     /** 用户点击"去授权"时调用：跳到通知监听权限设置页 */
-    /** 方向盘按键用：下一首/上一首。
-     *  绑定音乐没有活跃会话（未启动）时先拉起它（与启动卡点击行为一致，3 秒后自动回桌面）；
-     *  已在运行（播放/暂停）则直接切歌，不重复启动。 */
-    fun next() {
-        val c = currentController
+    /** 方向盘按键/负一屏用：下一首/上一首。
+     *  当前在非“我的音乐”音频源时，先切到我的音乐并解除外部音源暂停/静音，再拉起或控制
+     *  绑定音乐播放；已在我的音乐时保持原有会话切歌逻辑。 */
+    fun next() = skipBoundTrack("按键下一首") { it.transportControls.skipToNext() }
+
+    private fun skipBoundTrack(reason: String, skip: (MediaController) -> Unit) {
+        val appCtx = context.applicationContext
+        val needPlayAfterSwitch = AudioSourceTracker.isExternal(AudioSourceTracker.current) ||
+            KeyMapMusicToggle.isPaused()
+        KeyMapMusicToggle.prepareMyMusicForKeyMap(appCtx, reason)
+        val c = currentController ?: findBoundController()
         if (c == null) {
-            if (hasPermission) launchPreferredApp() else requestPermission()
+            if (hasPermission) {
+                prepareAudioSourceForFirstPlay()
+                launchPreferredApp()
+                // 冷启动 App 会话就绪有延迟，回桌面后再补一次播放兜底
+                scheduleAuto(2500L) { refresh(); autoPlay() }
+                scheduleAuto(5000L) { refresh(); autoPlay() }
+            } else {
+                requestPermission()
+            }
             return
         }
-        safe { c.transportControls.skipToNext() }
+        userPaused = false
+        cancelAllAuto()
+        safe { skip(c) }
+        if (needPlayAfterSwitch && !isPlaying(c.playbackState)) {
+            prepareAudioSourceForFirstPlay()
+            runCatching { c.transportControls.play() }
+        }
+    }
+
+    /** 查找绑定 App 的活跃会话（外部音源显示期间 currentController 会被置空，但绑定音乐会话可能仍在） */
+    private fun findBoundController(): MediaController? {
+        val preferred = prefs.getString(KEY_APP, null) ?: return null
+        return runCatching {
+            sessionManager.getActiveSessions(notificationListener)
+                .firstOrNull { it.packageName == preferred }
+        }.getOrNull()
     }
     /** 打开绑定的音乐 App 并停留在 App 内（桌面/负一屏音乐卡点击封面/卡片非按钮区：
      *  用户要进 App 选歌/操作，不应被强制拉回桌面）。 */
@@ -758,14 +787,7 @@ class MusicHost(
         Log.i(TAG, "自动启动后开始播放 ${c.packageName}")
     }
 
-    fun prev() {
-        val c = currentController
-        if (c == null) {
-            if (hasPermission) launchPreferredApp() else requestPermission()
-            return
-        }
-        safe { c.transportControls.skipToPrevious() }
-    }
+    fun prev() = skipBoundTrack("按键上一首") { it.transportControls.skipToPrevious() }
 
     fun requestPermission() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {

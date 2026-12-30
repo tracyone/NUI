@@ -106,6 +106,38 @@ object KeyMapMusicToggle {
         notifyPausedChanged()
     }
 
+    /**
+     * 按键上下首：从任意音频源切到“我的音乐”播放。
+     * 若当前是非我的音乐，清掉按键映射外部暂停态并主动切到 LAS_USB，等切源完成后再取消
+     * Power AV 静音；若当前已在我的音乐但被按键映射暂停（LAS_UNKNOWN），先恢复音频源。
+     */
+    fun prepareMyMusicForKeyMap(ctx: Context, reason: String) {
+        val appCtx = ctx.applicationContext
+        val source = AudioSourceTracker.current
+        if (!AudioSourceTracker.isExternal(source)) {
+            onMyMusicManualPlay(appCtx)
+            return
+        }
+        val wasExternalPause = pausedByKeyMap && pausedExternal
+        val avMuted = CarAudioSourceController.isPowerKeyAudioMuted(appCtx) == true
+        val needUnmute = wasExternalPause || avMuted
+        if (pausedByKeyMap) {
+            pausedByKeyMap = false
+            pausedVideo = false
+            pausedMusic = false
+            pausedExternal = false
+            pausedSource = null
+        }
+        Log.i(TAG, "$reason：从外部音源 LAS=$source 切换到我的音乐，取消暂停态=$wasExternalPause")
+        CarAudioSourceController.forceSwitchToMyMusic(appCtx, reason) {
+            if (needUnmute) {
+                val ok = CarAudioSourceController.setPowerKeyAudioMuted(appCtx, false)
+                Log.i(TAG, "$reason：已切到我的音乐，取消 Power 键静音 ok=$ok")
+            }
+            notifyPausedChanged()
+        }
+    }
+
     fun toggle(context: Context, music: MusicHost?, video: VideoHost?) {
         val appCtx = context.applicationContext
         val source = AudioSourceTracker.current

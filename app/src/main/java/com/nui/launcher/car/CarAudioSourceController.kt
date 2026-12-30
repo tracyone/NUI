@@ -4,6 +4,8 @@ import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -81,11 +83,14 @@ object CarAudioSourceController {
         firstPlaySourceChecked.set(true)
     }
 
-    fun forceSwitchToMyMusic(ctx: Context, reason: String) {
+    fun forceSwitchToMyMusic(ctx: Context, reason: String, onDone: (() -> Unit)? = null) {
         // 已主动切过，后续“首次播放前检查”不再重复切换
         firstPlaySourceChecked.set(true)
         val appCtx = ctx.applicationContext
-        executor.execute { switchToMyMusic(appCtx, reason) }
+        executor.execute {
+            switchToMyMusic(appCtx, reason)
+            if (onDone != null) Handler(Looper.getMainLooper()).post(onDone)
+        }
     }
 
     /**
