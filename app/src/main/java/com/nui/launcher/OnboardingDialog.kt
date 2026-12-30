@@ -40,12 +40,48 @@ class OnboardingDialog(context: Context) : Dialog(context) {
         private const val PREFS = "nui_onboarding"
         private const val KEY_DONE = "done"
 
-        fun shouldShow(context: Context): Boolean =
-            !context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_DONE, false)
+        fun shouldShow(context: Context): Boolean {
+            val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            if (sp.getBoolean(KEY_DONE, false)) return false
+            // 旧版本升级（没有引导完成标记）且四项权限都已授权：直接视为已完成，避免打扰老用户
+            if (isUpgradedInstall(context) && allPermissionsGranted(context)) {
+                sp.edit().putBoolean(KEY_DONE, true).apply()
+                return false
+            }
+            return true
+        }
 
         fun markDone(context: Context) {
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit().putBoolean(KEY_DONE, true).apply()
+        }
+
+        /** 覆盖安装时 lastUpdateTime 会晚于 firstInstallTime；全新安装两者相同（留 60 秒容差） */
+        private fun isUpgradedInstall(context: Context): Boolean = runCatching {
+            val pi = context.packageManager.getPackageInfo(context.packageName, 0)
+            pi.lastUpdateTime - pi.firstInstallTime > 60_000L
+        }.getOrDefault(false)
+
+        private fun allPermissionsGranted(context: Context): Boolean {
+            val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+            val homeResolved = context.packageManager.resolveActivity(homeIntent, PackageManager.MATCH_DEFAULT_ONLY)
+            val isHome = homeResolved?.activityInfo?.packageName == context.packageName
+            val overlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context)
+            val accessibility = VoiceAssist.isServiceEnabled(context)
+            val expected = ComponentName(context, MusicListenerService::class.java)
+            val listeners = runCatching {
+                Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners")
+            }.getOrNull().orEmpty()
+            val hasNotification = listeners.split(':').any { entry ->
+                if (entry.isBlank()) return@any false
+                val cn = runCatching { ComponentName.unflattenFromString(entry) }.getOrNull()
+                if (cn != null) {
+                    cn.packageName == context.packageName && cn.className == expected.className
+                } else {
+                    entry == context.packageName || entry == expected.flattenToString()
+                }
+            }
+            return isHome && overlay && accessibility && hasNotification
         }
     }
 
