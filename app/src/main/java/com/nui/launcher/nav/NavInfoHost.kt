@@ -61,6 +61,9 @@ class NavInfoHost(
         private const val KEY_TYPE_NAVI_INFO = 10001
         private const val KEY_TYPE_TRAFFIC_LIGHT = 60073
         private const val KEY_TYPE_TMC = 13011
+        /** 向高德下发昼夜外观：10048 + EXTRA_DAY_NIGHT_MODE（0=自动，1=白天，2=夜间） */
+        private const val KEY_TYPE_DAY_NIGHT_MODE = 10048
+        private const val EXTRA_DAY_NIGHT_MODE = "EXTRA_DAY_NIGHT_MODE"
         private const val NAV_STATE_NAVIGATING = 8
         private const val NAV_STATE_NAV_EXIT = 9
         // 10019 状态表（参考 Navi-Link 实测）：25=巡航结束（退出巡航界面）；46/47 实车不可靠，已弃用
@@ -354,6 +357,28 @@ class NavInfoHost(
         )
         intents.forEach { q -> runCatching { context.sendBroadcast(q) } }
         Log.i(TAG, if (mute) "高德巡航播报临时静音(10047 显式+隐式)" else "高德巡航播报恢复(10047 显式+隐式)")
+    }
+
+    /** SYSTEM 模式随系统深浅主动设置高德外观：1=白天（浅色），2=夜间（深色）。
+     *  对齐高德车机版协议：显式指定 AmapAutoBroadcastReceiver + 隐式 action 兜底双发。
+     *  高德 9.5 已实测：收到后立即切换地图配色，并可能回发 10019 EXTRA_STATE=37/38。 */
+    fun setAmapDayNightMode(mode: Int) {
+        val intents = listOf(
+            Intent().apply {
+                setClassName("com.autonavi.amapauto", "com.autonavi.amapauto.adapter.internal.AmapAutoBroadcastReceiver")
+                action = ACTION_RECV
+                putExtra("KEY_TYPE", KEY_TYPE_DAY_NIGHT_MODE)
+                putExtra(EXTRA_DAY_NIGHT_MODE, mode)
+                putExtra("SOURCE_APP", context.packageName)
+            },
+            Intent(ACTION_RECV).apply {
+                putExtra("KEY_TYPE", KEY_TYPE_DAY_NIGHT_MODE)
+                putExtra(EXTRA_DAY_NIGHT_MODE, mode)
+                putExtra("SOURCE_APP", context.packageName)
+            },
+        )
+        intents.forEach { q -> runCatching { context.sendBroadcast(q) } }
+        Log.i(TAG, "已向高德下发昼夜外观(10048 mode=$mode 显式+隐式)")
     }
 
     /** 主动查询导航状态：12404 EXTRA_REQUEST_AUTO_STATE=1 → 高德回 10019 STATE=8/9 */

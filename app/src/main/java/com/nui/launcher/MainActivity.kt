@@ -122,6 +122,8 @@ class MainActivity : AppCompatActivity() {
      * 因此每个实例只和自己上一次应用的状态比较，独立刷新自己的 View。
      */
     private var appliedMapDark: Boolean? = null
+    /** 本实例最近一次主动下发给高德的外观模式（1=白天，2=夜间，-1=未下发）；仅在 SYSTEM 模式使用 */
+    private var appliedAmapDayNightMode: Int = -1
 
     /** 应用安装/卸载/变更：重扫应用列表。
      *  之前只在 NUI 内部长按卸载时置 pendingReloadOnResume，从系统设置卸载、或第三方装/卸 App
@@ -2693,6 +2695,7 @@ class MainActivity : AppCompatActivity() {
         // 没有重试，被动广播又只在高德昼夜切换时才发 → 卡在初始外观；直到下次 onResume（如打开设置）才恢复。
         navInfoHost?.queryDayNight()
         navInfoHost?.queryNavState()
+        syncAmapDayNightForSystem(force = true)
         android.util.Log.d("WeatherVoice", "高德已返回桌面，flush 暂存播报")
         pendingFirstWeather?.let {
             pendingFirstWeather = null
@@ -2978,6 +2981,8 @@ class MainActivity : AppCompatActivity() {
         // 回到前台时主动向高德查询导航状态，校准导航卡显示（防止被动广播错过）
         navInfoHost?.queryNavState()
         navInfoHost?.queryDayNight()
+        // SYSTEM 模式下重新校准高德外观（高德可能在 NUI 后台期间冷启动/重置外观）
+        syncAmapDayNightForSystem(force = true)
         // 回前台重启闲置自动进入负一屏计时
         setupAutoMinusTimer()
         // 回前台刷新空调状态/风速，保证任意页边缘手势用的是当前值
@@ -3115,7 +3120,7 @@ class MainActivity : AppCompatActivity() {
         val mode = UiTheme.mode(this)
         if (mode == UiTheme.Mode.SYSTEM) {
             // CarNightMode 可用时直接跟车机昼夜属性；否则回退 Configuration
-            refreshForThemeChange()
+            refreshForThemeChange(newConfig)
         }
         // FOLLOW_MAP 模式下不响应系统深浅变化，只响应高德昼夜模式广播
     }
@@ -3236,8 +3241,21 @@ class MainActivity : AppCompatActivity() {
     /** 按深浅模式应用桌面配色（Dock / 右侧面板 / 地图卡片） */
     private fun applyTheme() = applyTheme(UiTheme.isDark(this))
 
+    /** 跟随系统模式：把系统当前深浅主动下发给高德（10048，1=白天 / 2=夜间）。
+     *  其他外观模式（深色/浅色/跟随高德）不干预高德；同一状态去重，避免重复广播。
+     *  [config] 用于 onConfigurationChanged 时按新配置判断（resources 可能尚未同步）。 */
+    private fun syncAmapDayNightForSystem(force: Boolean = false, config: Configuration? = null) {
+        if (UiTheme.mode(this) != UiTheme.Mode.SYSTEM) return
+        val dark = if (config != null) UiTheme.isDark(this, config) else UiTheme.isDark(this)
+        val target = if (dark) 2 else 1
+        if (!force && appliedAmapDayNightMode == target) return
+        val host = navInfoHost ?: return
+        appliedAmapDayNightMode = target
+        host.setAmapDayNightMode(target)
+    }
+
     /** 设置面板切换外观时调用：立即刷新桌面主题/dock/音乐栏 */
-    fun refreshForThemeChange() {
+    fun refreshForThemeChange(config: Configuration? = null) {
         applySystemDock()
         applyTheme()
         applyDockStyle()
@@ -3252,6 +3270,7 @@ class MainActivity : AppCompatActivity() {
             bg.setBackgroundColor(if (UiTheme.isDark(this)) 0xFF1A1F26.toInt() else 0xFFF2F3F5.toInt())
         }
         navInfoHost?.applyTheme()
+        syncAmapDayNightForSystem(config = config)
         settingsDialog?.refreshThemeFromSystem()
         // 强制整个窗口重排+重绘：高德外观广播期间窗口未 relayout 时，
         // 仅改 View 属性（background/color）不会触发屏幕更新（此现象已复现）。
@@ -4154,6 +4173,8 @@ class MainActivity : AppCompatActivity() {
         navInfoHost?.onNavActive = { setupAutoMinusTimer() }
         navInfoHost?.onNavInactive = { setupAutoMinusTimer() }
         navInfoHost?.start()
+        // 启动即校准：SYSTEM 模式下把系统当前深浅下发给高德（高德此时可能尚未运行，失败无害，回前台/返回时会重发）
+        syncAmapDayNightForSystem(force = true)
         // 音乐区上方的红绿灯条：复用 60073 巡航红绿灯胶囊渲染
         desktopLightBar?.let { navInfoHost?.attachLightBar(it) }
         bindNavFavoriteClick()
