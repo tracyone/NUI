@@ -19,6 +19,7 @@ object UiTheme {
     private const val KEY_APP_ICON_SCALE = "app_icon_scale"
     private const val KEY_SHOW_SYSTEM_DOCK = "show_system_dock"
     private const val KEY_SHOW_STATUS_BAR = "show_status_bar"
+    private const val KEY_MAP_AUTO_LAUNCH = "map_auto_launch"
     private const val KEY_MAP_LAUNCH_DELAY_SEC = "map_launch_delay_sec"
     private const val KEY_MAP_RETURN_DELAY_SEC = "map_return_delay_sec"
     private const val KEY_MUSIC_AUTO_LAUNCH = "music_auto_launch"
@@ -179,6 +180,15 @@ object UiTheme {
         edit.putBoolean(KEY_DELAY_DEFAULTS_V2, true).apply()
     }
 
+    /** 桌面启动后是否自动启动绑定地图 App（默认关闭，避免首次设置/日常启动被地图打断） */
+    fun mapAutoLaunchEnabled(ctx: Context): Boolean =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_MAP_AUTO_LAUNCH, false)
+
+    fun setMapAutoLaunchEnabled(ctx: Context, enabled: Boolean) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_MAP_AUTO_LAUNCH, enabled).apply()
+    }
+
     /** 桌面启动后第几秒自动启动外部地图（高德）；0 = 立即启动。默认 40 秒 */
     fun mapLaunchDelaySec(ctx: Context): Int {
         val sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -204,9 +214,9 @@ object UiTheme {
             .edit().putInt(KEY_MAP_RETURN_DELAY_SEC, sec.coerceIn(1, 60)).apply()
     }
 
-    /** 桌面启动后是否自动启动绑定音乐 App（默认开启） */
+    /** 桌面启动后是否自动启动绑定音乐 App（默认关闭，避免首次设置/日常启动被音乐打断） */
     fun musicAutoLaunchEnabled(ctx: Context): Boolean =
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_MUSIC_AUTO_LAUNCH, true)
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_MUSIC_AUTO_LAUNCH, false)
 
     fun setMusicAutoLaunchEnabled(ctx: Context, enabled: Boolean) {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

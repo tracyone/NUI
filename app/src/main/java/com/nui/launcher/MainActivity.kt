@@ -80,6 +80,8 @@ class MainActivity : AppCompatActivity() {
 
     /** 当前打开的桌面设置面板（选壁纸返回后刷新状态） */
     private var settingsDialog: com.nui.launcher.settings.SettingsDialog? = null
+    /** 首次安装引导弹窗 */
+    private var onboardingDialog: OnboardingDialog? = null
     /** 通过显式 Intent 请求打开桌面设置（语音指令兜底拉起 Activity 时使用） */
     private var pendingOpenSettings = false
 
@@ -2317,6 +2319,8 @@ class MainActivity : AppCompatActivity() {
                 applySystemDock()
                 // 加载应用分页并挂到外层 PagerAdapter（页面 1..N 为应用各页）
                 loadAppGrid()
+                // 首次安装：界面初始化完成后再弹权限/地图/音乐引导，避免被地图浮窗或初始化打断
+                binding.root.postDelayed({ maybeShowOnboarding() }, 350L)
             }
         }
     }
@@ -3031,7 +3035,7 @@ class MainActivity : AppCompatActivity() {
             val pickerShowing = ::navHost.isInitialized && navHost.isDestinationPickerActive()
             if (isCameraOverlayActive()) {
                 // 转向盲区仍在显示：保持右侧 1/3 地图，不按桌面布局恢复分割条/浮窗
-            } else if (binding.viewPager.currentItem == 1 && !mapHost.isSuspendedForVoice() && !pickerShowing) {
+            } else if (binding.viewPager.currentItem == 1 && !mapHost.isSuspendedForVoice() && !pickerShowing && onboardingDialog?.isShowing != true) {
                 // 负一屏→桌面的平滑滚动刚开始（onResume 紧跟 onNewIntent）：不在此恢复浮窗，
                 // 交给 IDLE 后的统一落位；否则会用过渡坐标 showmap（浮窗漂到屏幕中部 + 卡顿）
                 if (!pendingDesktopFloatRestore) {
@@ -3046,7 +3050,7 @@ class MainActivity : AppCompatActivity() {
             binding.root.postDelayed({
                 if (!isDestroyed && !isFinishing && ::mapHost.isInitialized &&
                     binding.viewPager.currentItem == 1 && pagerIdle && pendingDesktopFloatRestore &&
-                    !isCameraOverlayActive()) {
+                    !isCameraOverlayActive() && onboardingDialog?.isShowing != true) {
                     pendingDesktopFloatRestore = false
                     mapHost.setDividerVisible(true)
                     mapHost.resumeFloat()
@@ -3058,7 +3062,8 @@ class MainActivity : AppCompatActivity() {
             // 防止 onPageSelected 时序问题导致分割条卡在 -10000（移出屏幕）
             binding.root.postDelayed({
                 if (!isDestroyed && !isFinishing && ::mapHost.isInitialized &&
-                    binding.viewPager.currentItem == 1 && !isCameraOverlayActive()) {
+                    binding.viewPager.currentItem == 1 && !isCameraOverlayActive() &&
+                    onboardingDialog?.isShowing != true) {
                     mapHost.setDividerVisible(true)
                 }
             }, 1000)
@@ -3113,6 +3118,13 @@ class MainActivity : AppCompatActivity() {
         if (pendingOpenSettings) {
             pendingOpenSettings = false
             openDesktopSettings()
+        }
+        // 从系统授权页返回：刷新首次引导内的权限状态，并确保地图浮窗不盖住引导
+        onboardingDialog?.let { dlg ->
+            if (dlg.isShowing) {
+                dlg.refresh()
+                if (::mapHost.isInitialized) mapHost.setGuideMode(true)
+            }
         }
     }
 
@@ -3608,7 +3620,8 @@ class MainActivity : AppCompatActivity() {
                 sources = mapSources,
                 currentId = mapHost.currentId,
                 onPick = { source ->
-                    mapHost.select(source, autoLaunch = true)
+                    // 自动启动地图由“启动桌面后自动启动地图”开关控制；关闭时只切换绑定不拉走前台
+                    mapHost.select(source, autoLaunch = UiTheme.mapAutoLaunchEnabled(this))
                     NuiToast.show(this, "已切换为 ${source.label}", Toast.LENGTH_SHORT)
                 },
                 onDismiss = { mapHost.showFloat(); syncMusicFloat() },
@@ -3616,7 +3629,8 @@ class MainActivity : AppCompatActivity() {
         }
         // CarPlay 已连接时先抑制地图浮窗/自动启动，桌面由 CarPlay 占位接管
         refreshCarPlayDesktopPlaceholder()
-        mapHost.start(mapSources, autoLaunch = true)
+        // 桌面启动后是否自动启动地图由设置开关控制，默认关闭；首次引导期间不抢前台
+        mapHost.start(mapSources, autoLaunch = UiTheme.mapAutoLaunchEnabled(this))
         // 初始化时原厂摄像头已经开着（如 NUI 进程在摄像头画面期间重启）：直接按当前状态应用右侧 1/3
         val initCamSignal = com.nui.launcher.car.CarTurnCamera.currentSignal()
         if (initCamSignal != com.nui.launcher.car.CarTurnCamera.NONE) {
@@ -3908,6 +3922,53 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** 首次安装后弹出设置引导：权限逐项授权 + 地图/音乐 App 绑定 + 自动启动开关/时刻 */
+    private fun maybeShowOnboarding() {
+        if (isDestroyed || isFinishing) return
+        if (onboardingDialog?.isShowing == true) return
+        if (!OnboardingDialog.shouldShow(this)) return
+        if (settingsDialog?.isShowing == true) return
+        // 引导期间关闭并禁止恢复悬浮地图/分割条，它们是系统 overlay，会盖在弹窗上面
+        if (::mapHost.isInitialized) mapHost.setGuideMode(true)
+        val dlg = OnboardingDialog(this)
+        dlg.mapLabelProvider = {
+            if (!::mapHost.isInitialized) null
+            else mapSources.firstOrNull { it.id == mapHost.currentId }?.label
+        }
+        dlg.onPickMap = {
+            // 引导里只切换地图绑定，不自动启动地图 App
+            if (::mapHost.isInitialized) {
+                MapPickerDialog.show(
+                    context = this,
+                    sources = mapSources,
+                    currentId = mapHost.currentId,
+                    onPick = { source ->
+                        mapHost.select(source, autoLaunch = false)
+                        NuiToast.show(this, "已选择 ${source.label}", Toast.LENGTH_SHORT)
+                        dlg.refresh()
+                    },
+                )
+            }
+        }
+        dlg.onUserTouch = { onUserActive() }
+        dlg.setOnDismissListener {
+            onboardingDialog = null
+            if (!isFinishing && !isDestroyed) {
+                if (::mapHost.isInitialized) {
+                    mapHost.setGuideMode(false)
+                    if (binding.viewPager.currentItem == 1) {
+                        mapHost.showFloat()
+                        mapHost.setDividerVisible(true)
+                    }
+                }
+                if (::musicHost.isInitialized) musicHost.refresh()
+            }
+        }
+        dlg.refresh()
+        onboardingDialog = dlg
+        dlg.show()
+    }
+
     /** 打开 NUI 桌面设置弹窗（应用列表入口与语音指令共用） */
     private fun openDesktopSettings() {
         if (isFinishing || isDestroyed) return
@@ -4130,7 +4191,8 @@ class MainActivity : AppCompatActivity() {
             sources = mapSources,
             currentId = mapHost.currentId,
             onPick = { source ->
-                mapHost.select(source, autoLaunch = true)
+                // 自动启动地图由“启动桌面后自动启动地图”开关控制；关闭时只切换绑定不拉走前台
+                mapHost.select(source, autoLaunch = UiTheme.mapAutoLaunchEnabled(this))
                 NuiToast.show(this, "已切换为 ${source.label}", Toast.LENGTH_SHORT)
                 onPicked()
             },
@@ -4469,6 +4531,7 @@ class MainActivity : AppCompatActivity() {
      */
     private fun restoreDesktopFloatAndDivider() {
         if (isDestroyed || isFinishing) return
+        if (onboardingDialog?.isShowing == true) return
         if (binding.viewPager.currentItem != 1 || !::mapHost.isInitialized) return
         // 语音助手窗口期间保持隐藏，语音结束后由 onVoiceAssistChanged 统一恢复
         if (mapHost.isSuspendedForVoice()) return

@@ -23,9 +23,10 @@
     <string name="map">地图</string>
     <string name="map_app_title">绑定地图应用</string>
     <string name="map_app_hint">点击可更换悬浮地图应用；首次启动的自动拉起与导航按钮都使用该应用</string>
+    <string name="map_auto_launch_title">启动桌面后自动启动地图</string>
     <string name="map_launch_delay_title">启动高德延迟（秒）</string>
     <string name="map_return_delay_title">返回桌面延迟（秒）</string>
-    <string name="map_launch_delay_hint">桌面启动后第 N 秒自动启动高德，第 M 秒返回桌面；0 = 立即启动</string>
+    <string name="map_launch_delay_hint">仅在开启“启动桌面后自动启动地图”时生效：桌面启动后第 N 秒自动启动高德，第 M 秒返回桌面；0 = 立即启动</string>
     <string name="map_return_delay_hint">启动高德后等 N 秒再返回桌面</string>
     <string name="carplay_auto_usb_power">carplay自动开关电</string>
     <string name="carplay_auto_usb_power_on">已开启</string>

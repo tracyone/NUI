@@ -474,8 +474,12 @@ class SettingsDialog(context: Context) : Dialog(context) {
         tabAbout.setOnClickListener { selectTab(7) }
         selectTab(0)
 
-        // 地图：绑定地图应用 + 两个延迟配置，输入即时保存
+        // 地图：绑定地图应用 + 自动启动开关 + 两个延迟配置，输入即时保存
         findViewById<View>(R.id.optMapApp).setOnClickListener { onPickMap?.invoke() }
+        findViewById<View>(R.id.optMapAutoLaunch).setOnClickListener {
+            UiTheme.setMapAutoLaunchEnabled(context, !UiTheme.mapAutoLaunchEnabled(context))
+            renderMapAutoLaunch()
+        }
         edMapLaunch.setOnEditorActionListener { _, _, _ -> saveMapConfig(); true }
         edMapLaunch.setOnFocusChangeListener { _, hasFocus -> if (!hasFocus) saveMapConfig() }
         edMapReturn.setOnEditorActionListener { _, _, _ -> saveMapConfig(); true }
@@ -757,6 +761,7 @@ class SettingsDialog(context: Context) : Dialog(context) {
             renderMusicAutoLaunch()
         }
         renderMusicAutoLaunch()
+        renderMapAutoLaunch()
         render()
     }
 
@@ -1661,6 +1666,8 @@ class SettingsDialog(context: Context) : Dialog(context) {
         // 地图
         findViewById<TextView>(R.id.groupTitleMap).setTextColor(p.value)
         findViewById<View>(R.id.dividerMap).setBackgroundColor(p.divider)
+        findViewById<TextView>(R.id.tvOptMapAutoLaunch).setTextColor(p.label)
+        findViewById<TextView>(R.id.checkMapAutoLaunch).setTextColor(p.accent)
         findViewById<TextView>(R.id.tvMapLaunch).setTextColor(p.label)
         findViewById<TextView>(R.id.tvMapReturn).setTextColor(p.label)
         findViewById<TextView>(R.id.tvMapAppTitle).setTextColor(p.label)
@@ -1902,6 +1909,12 @@ class SettingsDialog(context: Context) : Dialog(context) {
     private fun renderDesktopLyric() {
         findViewById<View>(R.id.checkDesktopLyric).visibility =
             if (MusicHost.desktopLyricEnabled(context)) View.VISIBLE else View.GONE
+    }
+
+    /** 自动启动地图开关状态 */
+    private fun renderMapAutoLaunch() {
+        findViewById<View>(R.id.checkMapAutoLaunch).visibility =
+            if (UiTheme.mapAutoLaunchEnabled(context)) View.VISIBLE else View.GONE
     }
 
     /** 自动启动音乐开关状态 + 启动/返回时刻输入框 */

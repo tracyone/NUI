@@ -2418,27 +2418,7 @@ class MusicHost(
      * @param onPickedLaunch 选中后是否立即启动新选的 App（例如：长按音乐面板从 QQ 切到酷我时用）。
      */
     private fun pickPreferredApp(onPickedLaunch: Boolean = false) {
-        val pm = context.packageManager
-        val apps = mutableListOf<Triple<String, String, android.graphics.drawable.Drawable>>()
-        val seen = mutableSetOf<String>()
-        // 1) 白名单精确检测（有桌面启动入口或已安装都算——车机版音乐 App 常无 LAUNCHER activity）
-        for (pkg in MUSIC_PACKAGES) {
-            val installed = pm.getLaunchIntentForPackage(pkg) != null ||
-                runCatching { pm.getPackageInfo(pkg, 0) }.isSuccess
-            if (!installed) continue
-            seen.add(pkg)
-            apps.add(Triple(pkg, appLabel(pm, pkg), appIcon(pm, pkg)))
-        }
-        // 2) 关键字动态扫描：包名未知的版本（如车厂定制 QQ 音乐）也能检测到，放宽匹配
-        runCatching {
-            for (ai in pm.getInstalledApplications(0)) {
-                val pkg = ai.packageName
-                if (pkg in seen || pkg == context.packageName) continue
-                if (!isMusicLike(pm, ai)) continue
-                seen.add(pkg)
-                apps.add(Triple(pkg, appLabel(pm, pkg), appIcon(pm, pkg)))
-            }
-        }
+        val apps = collectMusicApps(context)
         if (apps.isEmpty()) {
             NuiToast.show(context, "未检测到常用音乐 App，可从应用列表打开", Toast.LENGTH_LONG)
             return
@@ -2458,34 +2438,6 @@ class MusicHost(
             }.create()
         d.setOnDismissListener { onShowFloat?.invoke() }
         d.show()
-    }
-
-    private fun appLabel(pm: android.content.pm.PackageManager, pkg: String): String =
-        runCatching { pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString() }
-            .getOrDefault(pkg)
-
-    private fun appIcon(pm: android.content.pm.PackageManager, pkg: String): android.graphics.drawable.Drawable =
-        runCatching { pm.getApplicationIcon(pkg) }.getOrDefault(pm.defaultActivityIcon)
-
-    /** 音乐应用关键字识别（放宽匹配）：包名或应用名命中任一关键词即认为音乐应用。
-     *  覆盖 QQ 音乐全系列（手机版/车机版/TV版/平板版/爱趣听及车厂定制改名版）、酷我、酷狗、网易云等。 */
-    private fun isMusicLike(pm: android.content.pm.PackageManager, ai: android.content.pm.ApplicationInfo): Boolean {
-        val pkg = ai.packageName.lowercase()
-        // 包名关键词（腾讯系：qqmusic 全家桶 + aiqiting 爱趣听；酷我/酷狗/网易云/Spotify；通用 music）
-        val pkgKeywords = listOf(
-            "qqmusic", "qqmusictv", "qqmusicpad", "aiqiting",
-            "kuwo", "kwmusic", "kugou",
-            "netease", "cloudmusic", "spotify",
-            "music",
-        )
-        if (pkgKeywords.any { pkg.contains(it) }) return true
-        // 应用名关键词
-        val label = runCatching { pm.getApplicationLabel(ai).toString() }.getOrDefault("")
-        val labelKeywords = listOf(
-            "音乐", "QQ音乐", "Q音", "酷我", "酷狗", "网易云", "爱趣听", "Spotify", "虾米", "咪咕", "汽水音乐",
-        )
-        if (labelKeywords.any { label.contains(it) }) return true
-        return false
     }
 
     /** LRC 元数据行关键字（作词/作曲/编曲等），解析时过滤掉，避免当前句高亮到这些行。 */
@@ -2693,6 +2645,88 @@ class MusicHost(
         private const val LSYNC = "NUI.LyricSync"
         private const val PREFS = "nui_music"
         private const val KEY_APP = "music_app"
+
+        /** 采集已安装的音乐 App（白名单 + 关键字扫描），供选择器与首次引导复用 */
+        fun collectMusicApps(context: Context): List<Triple<String, String, android.graphics.drawable.Drawable>> {
+            val pm = context.packageManager
+            val apps = mutableListOf<Triple<String, String, android.graphics.drawable.Drawable>>()
+            val seen = mutableSetOf<String>()
+            for (pkg in MUSIC_PACKAGES) {
+                val installed = pm.getLaunchIntentForPackage(pkg) != null ||
+                    runCatching { pm.getPackageInfo(pkg, 0) }.isSuccess
+                if (!installed) continue
+                seen.add(pkg)
+                apps.add(Triple(pkg, appLabel(pm, pkg), appIcon(pm, pkg)))
+            }
+            runCatching {
+                for (ai in pm.getInstalledApplications(0)) {
+                    val pkg = ai.packageName
+                    if (pkg in seen || pkg == context.packageName) continue
+                    if (!isMusicLike(pm, ai)) continue
+                    seen.add(pkg)
+                    apps.add(Triple(pkg, appLabel(pm, pkg), appIcon(pm, pkg)))
+                }
+            }
+            return apps
+        }
+
+        fun setBoundPackage(context: Context, pkg: String) {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putString(KEY_APP, pkg).apply()
+        }
+
+        /** 当前绑定音乐 App 的显示名；未绑定返回 null */
+        fun boundAppLabel(context: Context): String? {
+            val pkg = boundPackage(context) ?: return null
+            val pm = context.packageManager
+            return appLabel(pm, pkg)
+        }
+
+        /** 首次引导用：弹出音乐 App 选择器，只保存绑定，不启动 App */
+        fun pickMusicApp(context: Context, onPicked: () -> Unit = {}) {
+            val apps = collectMusicApps(context)
+            if (apps.isEmpty()) {
+                Toast.makeText(context, "未检测到常用音乐 App，可从应用列表打开", Toast.LENGTH_LONG).show()
+                return
+            }
+            val adapter = com.nui.launcher.IconTextAdapter(context, apps.map { it.third to it.second })
+            AlertDialog.Builder(context)
+                .setTitle("选择音乐 App")
+                .setAdapter(adapter) { _, which ->
+                    val chosen = apps[which]
+                    setBoundPackage(context, chosen.first)
+                    Toast.makeText(context, "已选择 ${chosen.second}", Toast.LENGTH_SHORT).show()
+                    onPicked()
+                }
+                .create()
+                .show()
+        }
+
+        private fun appLabel(pm: android.content.pm.PackageManager, pkg: String): String =
+            runCatching { pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString() }
+                .getOrDefault(pkg)
+
+        private fun appIcon(pm: android.content.pm.PackageManager, pkg: String): android.graphics.drawable.Drawable =
+            runCatching { pm.getApplicationIcon(pkg) }.getOrDefault(pm.defaultActivityIcon)
+
+        /** 音乐应用关键字识别（放宽匹配）：包名或应用名命中任一关键词即认为音乐应用。
+         *  覆盖 QQ 音乐全系列（手机版/车机版/TV版/平板版/爱趣听及车厂定制改名版）、酷我、酷狗、网易云等。 */
+        private fun isMusicLike(pm: android.content.pm.PackageManager, ai: android.content.pm.ApplicationInfo): Boolean {
+            val pkg = ai.packageName.lowercase()
+            val pkgKeywords = listOf(
+                "qqmusic", "qqmusictv", "qqmusicpad", "aiqiting",
+                "kuwo", "kwmusic", "kugou",
+                "netease", "cloudmusic", "spotify",
+                "music",
+            )
+            if (pkgKeywords.any { pkg.contains(it) }) return true
+            val label = runCatching { pm.getApplicationLabel(ai).toString() }.getOrDefault("")
+            val labelKeywords = listOf(
+                "音乐", "QQ音乐", "Q音", "酷我", "酷狗", "网易云", "爱趣听", "Spotify", "虾米", "咪咕", "汽水音乐",
+            )
+            if (labelKeywords.any { label.contains(it) }) return true
+            return false
+        }
         /** 自动启动音乐后，等 App 冷启动 + MediaSession 就绪再开始播放的延迟 */
         private const val AUTO_PLAY_DELAY_MS = 8000L
         private const val KEY_LYRIC_BG_ALPHA = "lyric_bg_alpha"

@@ -64,6 +64,8 @@ class MapHost(
     private var suppressed = false
     /** start/select 曾请求过自动启动地图（等抑制解除后再补启动） */
     private var autoLaunchWanted = false
+    /** 首次引导显示期间：彻底抑制地图浮窗/分割条，避免系统 overlay 盖住引导弹窗 */
+    private var guideMode = false
     private var autoReturnToken: Int? = null
     private var mapView: MapView? = null
     private var current: MapSource? = null
@@ -442,6 +444,16 @@ class MapHost(
 
     fun isSuppressed(): Boolean = suppressed
 
+    /** 首次引导显示/关闭：期间关闭并禁止恢复地图浮窗和分割条 */
+    fun setGuideMode(value: Boolean) {
+        if (guideMode == value) return
+        guideMode = value
+        if (value) {
+            closeFloat(force = true)
+            setDividerVisible(false)
+        }
+    }
+
 
     /** 按配置的启动延迟启动外部地图（桌面启动后第 N 秒），随后按返回延迟回桌面 */
     private fun scheduleLaunchAndReturnHome() {
@@ -626,7 +638,7 @@ class MapHost(
     }
 
     private fun renderFloat(source: MapSource) {
-        if (suppressed || source.floatShowAction == null) return
+        if (suppressed || guideMode || source.floatShowAction == null) return
         container.post {
             if (suppressed) return@post
             if (cameraOverlayActive) {
@@ -850,7 +862,7 @@ class MapHost(
     }
 
     fun showFloat(force: Boolean = false) {
-        if (suppressed) {
+        if (suppressed || guideMode) {
             floatEnabled = false
             return
         }
@@ -875,7 +887,7 @@ class MapHost(
     /** 回到桌面：恢复高德悬浮窗（保留简单实现，兼容调用方）。
      *  自动启动地图回桌面的恢复广播由 goBackToNui 延迟统一发送，这里跳过避免连发两次。 */
     fun resumeFloat() {
-        if (suppressed) {
+        if (suppressed || guideMode) {
             floatEnabled = false
             return
         }

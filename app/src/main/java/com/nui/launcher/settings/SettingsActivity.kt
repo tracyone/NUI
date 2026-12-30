@@ -203,7 +203,12 @@ class SettingsActivity : AppCompatActivity() {
         tabAbout.setOnClickListener { selectTab(7) }
         selectTab(0)
 
-        // 地图：两个延迟配置，输入即时保存
+        // 地图：自动启动开关 + 两个延迟配置，输入即时保存
+        findViewById<View>(R.id.optMapAutoLaunch).setOnClickListener {
+            UiTheme.setMapAutoLaunchEnabled(this, !UiTheme.mapAutoLaunchEnabled(this))
+            renderMapAutoLaunch()
+        }
+        renderMapAutoLaunch()
         edMapLaunch.setOnEditorActionListener { _, _, _ -> saveMapConfig(); true }
         edMapLaunch.setOnFocusChangeListener { _, hasFocus -> if (!hasFocus) saveMapConfig() }
         edMapReturn.setOnEditorActionListener { _, _, _ -> saveMapConfig(); true }
@@ -409,6 +414,12 @@ class SettingsActivity : AppCompatActivity() {
     private fun renderDesktopLyric() {
         findViewById<View>(R.id.checkDesktopLyric).visibility =
             if (MusicHost.desktopLyricEnabled(this)) View.VISIBLE else View.GONE
+    }
+
+    /** 自动启动地图开关状态 */
+    private fun renderMapAutoLaunch() {
+        findViewById<View>(R.id.checkMapAutoLaunch).visibility =
+            if (UiTheme.mapAutoLaunchEnabled(this)) View.VISIBLE else View.GONE
     }
 
     /** 自动启动音乐开关状态 + 延迟输入框 */
@@ -619,6 +630,8 @@ class SettingsActivity : AppCompatActivity() {
         // 地图
         findViewById<TextView>(R.id.groupTitleMap).setTextColor(p.value)
         findViewById<View>(R.id.dividerMap).setBackgroundColor(p.divider)
+        findViewById<TextView>(R.id.tvOptMapAutoLaunch).setTextColor(p.label)
+        findViewById<TextView>(R.id.checkMapAutoLaunch).setTextColor(p.accent)
         findViewById<TextView>(R.id.tvMapLaunch).setTextColor(p.label)
         findViewById<TextView>(R.id.tvMapReturn).setTextColor(p.label)
         findViewById<TextView>(R.id.tvMapHint).setTextColor(p.value)
