@@ -806,6 +806,9 @@ class MusicHost(
     /** 音乐区极端最小高度：就是上一首/播放/下一首三颗按钮本身的高度（48dp） */
     fun minHeightPx(): Int = dp(48)
 
+    /** 当前音乐区是否正在显示非“我的音乐”的外部音频源卡片 */
+    fun isExternalAudioSource(): Boolean = displayedExternalSource != null
+
     /** MainActivity 的自适应布局算好可用高度后调用：按高度调整歌曲信息显示级别 */
     fun applyAvailableHeight(heightPx: Int) {
         adaptiveHeightPx = heightPx.coerceAtLeast(0)
@@ -900,9 +903,8 @@ class MusicHost(
         val v = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            // 视觉中心对齐音乐卡可见内容区域（略低于外框几何中心）
-            setPadding(dp(16), dp(25), dp(16), dp(11))
-            minimumHeight = dp(148)
+            // 非“我的音乐”只占内容本身所需空间：紧贴按钮/文字，不保留大块空白音乐卡区域
+            setPadding(dp(4), 0, dp(4), 0)
         }
         val iconWrap = FrameLayout(context).apply {
             background = GradientDrawable().apply {
@@ -915,7 +917,7 @@ class MusicHost(
             setColorFilter(fg)
             setPadding(dp(6), dp(6), dp(6), dp(6))
         }, FrameLayout.LayoutParams(dp(32), dp(32), Gravity.CENTER))
-        v.addView(iconWrap, LinearLayout.LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(10) })
+        v.addView(iconWrap, LinearLayout.LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(8) })
         v.addView(TextView(context).apply {
             text = label
             setTextColor(fg)
@@ -935,9 +937,9 @@ class MusicHost(
         }.apply {
             contentDescription = if (paused) "播放" else "暂停"
         }
-        v.addView(pauseBtn, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(16) })
+        v.addView(pauseBtn, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(8) })
         container.addView(v, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER,
         ))
         container.setTag(R.id.tag_lyric_view, null)
         container.setTag(R.id.tag_lyric_lines, null)

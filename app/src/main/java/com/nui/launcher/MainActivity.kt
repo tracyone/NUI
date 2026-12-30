@@ -214,6 +214,8 @@ class MainActivity : AppCompatActivity() {
     private var rightPanelLayoutScheduled = false
     private var rightPanelAdaptiveActive = false
     private var preferredMusicHeightPx = -1
+    /** 上一次自适应计算时音乐区是否是非“我的音乐”外部音源卡片（用于切回我的音乐时避免沿用小卡片高度） */
+    private var rightPanelLastExternalAudio = false
     private var rightPanelCoverBitmap: android.graphics.Bitmap? = null
     private var clockDateForcedHidden = false
     private var savedClockDateBlockPx = 0
@@ -4219,7 +4221,8 @@ class MainActivity : AppCompatActivity() {
         desktopMusicPanel?.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
             if (l == ol && t == ot && r == or && b == ob) return@addOnLayoutChangeListener
             val h = b - t
-            if (h > 0 && !rightPanelAdaptiveActive && isRightPanelNormalState()) {
+            val externalAudio = ::musicHost.isInitialized && musicHost.isExternalAudioSource()
+            if (h > 0 && !externalAudio && !rightPanelAdaptiveActive && isRightPanelNormalState()) {
                 val lp = desktopMusicPanel?.layoutParams
                 if (lp != null && lp.height == ViewGroup.LayoutParams.WRAP_CONTENT) preferredMusicHeightPx = h
             }
@@ -4289,17 +4292,23 @@ class MainActivity : AppCompatActivity() {
         val clockReducedNeed = (clockFullNeed - savedClockDateBlockPx).coerceAtLeast(0)
 
         // 普通无导航状态（顶部还是回家/公司/收藏按钮）：记住音乐区自然高度，作为之后压缩的上限基准
+        // 非“我的音乐”卡片只占内容所需的小矩形，不能把它当作我的音乐的自然高度缓存。
         val normal = navInfoH == 0 && lightH == 0
-        if (normal && !rightPanelAdaptiveActive) {
+        val externalAudio = ::musicHost.isInitialized && musicHost.isExternalAudioSource()
+        // 外部音源卡片只有 48dp 高；刚切回我的音乐时 panel.height 仍是小卡片高度，
+        // 不能把它当成我的音乐的自然高度缓存，否则会把音乐区永久压成“只有按钮”。
+        val justReturnedFromExternal = rightPanelLastExternalAudio && !externalAudio
+        if (normal && !rightPanelAdaptiveActive && !externalAudio && !justReturnedFromExternal) {
             val lp = panel.layoutParams
             if (lp.height == ViewGroup.LayoutParams.WRAP_CONTENT && panel.height > 0) {
                 preferredMusicHeightPx = panel.height
             }
         }
-        val preferred = preferredMusicHeightPx.takeIf { it > 0 }
-            ?: panel.height.takeIf { it > 0 }
-            ?: dpPx(280)
         val minMusic = if (::musicHost.isInitialized) musicHost.minHeightPx() else dpPx(48)
+        val preferred = if (externalAudio) minMusic
+            else preferredMusicHeightPx.takeIf { it > 0 }
+                ?: if (justReturnedFromExternal) dpPx(280) else panel.height.takeIf { it > 0 }
+                ?: dpPx(280)
 
         val availableFull = ch - topH - lightH - clockMargin - musicMargin - clockFullNeed
         val availableReduced = ch - topH - lightH - clockMargin - musicMargin - clockReducedNeed
@@ -4340,10 +4349,11 @@ class MainActivity : AppCompatActivity() {
             panel.layoutParams = panelLp
         }
         val effectiveHeight = if (constrained) targetHeight else preferred
-        if (::musicHost.isInitialized) {
+        if (::musicHost.isInitialized && !externalAudio) {
             musicHost.applyAvailableHeight(effectiveHeight)
         }
         rightPanelAdaptiveActive = constrained
+        rightPanelLastExternalAudio = externalAudio
     }
 
     /** 有有效封面时始终铺满整个右侧面板（不随导航/压缩状态切换，保持一致） */
