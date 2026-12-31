@@ -2311,6 +2311,7 @@ class MainActivity : AppCompatActivity() {
             page0Ready = true
             v.post {
                 setupMap(); setupNav(); setupMusic(); setupVideo(); setupWallpaper(); syncRightPanel()
+                syncAutoLaunchPause()
                 applyDockStyle()
                 applyTheme()
                 scheduleRightPanelLayout()
@@ -2376,9 +2377,9 @@ class MainActivity : AppCompatActivity() {
         // 档位联动：复用挂档语音现有档位监听回调（不新增检测）；P 档回桌面暂停媒体，R 档暂停自动启动倒计时
         com.nui.launcher.car.CarStateVoice.setGearChangeListener(this) { gear ->
             when (gear) {
-                "P" -> runOnUiThread { onGearParked(); onGearReverseChanged(false) }
-                "R" -> runOnUiThread { onGearReverseChanged(true) }
-                else -> runOnUiThread { onGearReverseChanged(false) }
+                "P" -> runOnUiThread { onGearParked(); syncAutoLaunchPause() }
+                "R" -> runOnUiThread { syncAutoLaunchPause() }
+                else -> runOnUiThread { syncAutoLaunchPause() }
             }
         }
 
@@ -2651,17 +2652,19 @@ class MainActivity : AppCompatActivity() {
         com.nui.launcher.fuel.FuelTracker.onGearParked(applicationContext)
     }
 
-    /** 倒档联动：进入 R 档暂停地图/音乐自动启动倒计时，退出 R 档后按剩余时间恢复 */
-    private fun onGearReverseChanged(reverse: Boolean) {
+    /** 自动启动倒计时是否需要暂停：倒档 R、语音助手唤醒、语音导航候选列表显示期间 */
+    private fun shouldPauseAutoLaunch(): Boolean {
+        if (com.nui.launcher.car.CarStateVoice.isReverseGear()) return true
+        if (VoiceAssistBus.active) return true
+        return ::navHost.isInitialized && navHost.isDestinationPickerActive()
+    }
+
+    /** 暂停条件变化时，同步地图/音乐自动启动倒计时（暂停保留剩余时间，条件解除后继续） */
+    private fun syncAutoLaunchPause() {
         if (isFinishing || isDestroyed) return
-        if (reverse) {
-            Log.i("NUI.Main", "挂 R 档：暂停地图/音乐自动启动倒计时")
-            if (::mapHost.isInitialized) mapHost.pauseAutoLaunchForReverse()
-            if (::musicHost.isInitialized) musicHost.pauseAutoLaunchForReverse()
-        } else {
-            if (::mapHost.isInitialized) mapHost.resumeAutoLaunchAfterReverse()
-            if (::musicHost.isInitialized) musicHost.resumeAutoLaunchAfterReverse()
-        }
+        val paused = shouldPauseAutoLaunch()
+        if (::mapHost.isInitialized) mapHost.syncAutoLaunchPause(paused)
+        if (::musicHost.isInitialized) musicHost.syncAutoLaunchPause(paused)
     }
 
     /** 首次启动天气播报延迟（ms）：等高德自动启动返回桌面（约10s）并留出操作时间，30 秒后再播 */
@@ -3612,6 +3615,7 @@ class MainActivity : AppCompatActivity() {
         cornerMaskLayer.wallpaperProvider = { binding.root.background }
 
         mapHost = MapHost(this, mapContainer, mapPanel)
+        mapHost.autoLaunchPauseChecker = { shouldPauseAutoLaunch() }
         // 浮窗几何只在页面静止时采样：翻页动画中 mapPanel 屏幕坐标是过渡值
         mapHost.pageSettledProvider = { pagerIdle }
         // 圆角遮罩需要壁纸像素：直接取根布局背景（WallpaperController 设置的即为铺满全屏的壁纸）
@@ -3860,6 +3864,8 @@ class MainActivity : AppCompatActivity() {
         if (!VoiceAssist.enabled(this)) return
         if (!isPrimaryInstance()) return
         if (VoiceAssistBus.active != active) return
+        // 语音助手窗口出现/退出时暂停或恢复地图/音乐自动启动倒计时
+        syncAutoLaunchPause()
         if (active) {
             if (::mapHost.isInitialized && mapHost.suspendForVoiceAssist()) {
                 // 遮罩/互换横条跟随分割条一起收掉
@@ -3911,7 +3917,10 @@ class MainActivity : AppCompatActivity() {
         android.util.Log.i("NuiVoiceAssist", "execute: $command (activity=${Integer.toHexString(System.identityHashCode(this))})")
         // 启动外部应用/导航前，先取消"自动启动地图→回桌面"的定时任务，
         // 否则几秒后那两次 HOME 会把刚打开的应用顶到后台。
-        if (::mapHost.isInitialized) mapHost.cancelAutoReturnHome()
+        // 关键字导航先弹候选界面：期间先暂停倒计时，选中后才取消（取消选择则恢复剩余时间）。
+        val deferMapAutoLaunchCancel = command is com.nui.launcher.voice.VoiceCommand.NaviSearch &&
+            ::navHost.isInitialized && navHost.willShowKeywordPicker()
+        if (::mapHost.isInitialized && !deferMapAutoLaunchCancel) mapHost.cancelAutoReturnHome()
         when (command) {
             com.nui.launcher.voice.VoiceCommand.NaviHome ->
                 if (::navHost.isInitialized) navHost.naviHome()
@@ -4225,6 +4234,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupNav() {        navHost = NavHost(this, desktopBtnNavHome!!, desktopBtnNavCompany!!)
+        navHost.onPickerActiveChanged = { syncAutoLaunchPause() }
+        navHost.onDestinationPicked = { if (::mapHost.isInitialized) mapHost.cancelAutoReturnHome() }
         navHost.onHideFloat = {
             mapHost.closeFloat()
             if (::musicHost.isInitialized) {
@@ -4476,6 +4487,7 @@ class MainActivity : AppCompatActivity() {
             musicHost.onDestroy()
         }
         musicHost = MusicHost(this, desktopMusicContainer!!)
+        musicHost.autoLaunchPauseChecker = { shouldPauseAutoLaunch() }
         // 封面统一交给右侧面板全区域 ImageView（centerCrop）绘制，音乐容器自身不再铺封面
         musicHost.setExternalCoverMode(true)
         musicHost.onCoverChanged = { bmp ->

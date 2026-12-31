@@ -35,7 +35,6 @@ import com.nui.launcher.AutoReturn
 import com.nui.launcher.car.CarAudioSourceController
 import com.nui.launcher.car.AudioSourceTracker
 import com.nui.launcher.car.CarPlaySession
-import com.nui.launcher.car.CarStateVoice
 import com.nui.launcher.UiTheme
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -75,6 +74,8 @@ class MusicHost(
     private val context: Context,
     private val container: FrameLayout,
 ) {
+    /** 外部条件（倒档 / 语音助手 / 导航候选列表）是否应暂停自动启动倒计时 */
+    var autoLaunchPauseChecker: (() -> Boolean)? = null
     /** 音乐外观：经典（小矩形卡片，歌名+歌手+播放/上下首按钮）/ 黑胶唱片（唱碟+唱臂+旋转） */
     enum class MusicStyle { CLASSIC, VINYL }
 
@@ -87,9 +88,10 @@ class MusicHost(
     private val handler = Handler(Looper.getMainLooper())
     /** 尚未到点的自动启动音乐任务，CarPlay 连接后可立即取消 */
     private var autoLaunchTask: Runnable? = null
-    /** 音乐自动启动倒计时截止时刻（elapsedRealtime）与 R 档暂停时剩余毫秒 */
+    /** 音乐自动启动倒计时截止时刻（elapsedRealtime）、暂停状态与暂停时剩余毫秒 */
     private var autoLaunchDeadlineMs = 0L
-    private var reversePausedRemainingMs = -1L
+    private var autoLaunchPaused = false
+    private var autoLaunchPausedRemainingMs = -1L
     /** 当前 NUI 启动周期内是否曾请求过自动启动音乐（CarPlay 连接时延后，断开后可补执行） */
     private var autoLaunchWanted = false
     /** 自动启动音乐触发的自动返回桌面 token，CarPlay 连接时取消，避免把 CarPlay 拉回桌面 */
@@ -294,7 +296,8 @@ class MusicHost(
             autoLaunchTask?.let { handler.removeCallbacks(it) }
             autoLaunchTask = null
             autoLaunchDeadlineMs = 0L
-            reversePausedRemainingMs = -1L
+            autoLaunchPaused = false
+            autoLaunchPausedRemainingMs = -1L
             autoLaunchReturnToken?.let { AutoReturn.cancel(it) }
             autoLaunchReturnToken = null
             cancelAllAuto()
@@ -303,7 +306,6 @@ class MusicHost(
             Log.i(TAG, "CarPlay 已断开：恢复自动启动音乐判断")
             if (autoLaunchWanted && !autoLaunched &&
                 UiTheme.musicAutoLaunchEnabled(context) &&
-                !CarStateVoice.isReverseGear() &&
                 !runCatching { CarPlaySession.isLinked(context) }.getOrDefault(false)
             ) {
                 prefs.getString(KEY_APP, null)?.let { scheduleAutoLaunch(it) }
@@ -324,32 +326,36 @@ class MusicHost(
         onExternalAudioSource?.invoke()
     }
 
-    /** 挂倒档：暂停尚未到点的自动启动音乐倒计时（保留剩余时间），并取消排队的自动播放 */
-    fun pauseAutoLaunchForReverse() {
+    /** 外部暂停条件变化：暂停/恢复音乐自动启动倒计时（保留剩余时间），暂停时取消排队的自动播放 */
+    fun syncAutoLaunchPause(paused: Boolean) {
+        if (paused) pauseAutoLaunch() else resumeAutoLaunch()
+    }
+
+    private fun pauseAutoLaunch() {
         val task = autoLaunchTask
-        if (task != null && reversePausedRemainingMs < 0) {
+        if (task != null && !autoLaunchPaused) {
             handler.removeCallbacks(task)
-            reversePausedRemainingMs = (autoLaunchDeadlineMs - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L)
-            Log.i(TAG, "挂倒档：暂停音乐自动启动倒计时，剩余 ${reversePausedRemainingMs}ms")
+            autoLaunchPaused = true
+            autoLaunchPausedRemainingMs = (autoLaunchDeadlineMs - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+            Log.i(TAG, "暂停音乐自动启动倒计时，剩余 ${autoLaunchPausedRemainingMs}ms")
         }
         cancelAllAuto()
     }
 
-    /** R 档退出：按暂停时保存的剩余时间继续音乐自动启动倒计时 */
-    fun resumeAutoLaunchAfterReverse() {
-        val remaining = reversePausedRemainingMs
-        if (remaining < 0) return
+    private fun resumeAutoLaunch() {
+        if (!autoLaunchPaused) return
+        autoLaunchPaused = false
+        val remaining = autoLaunchPausedRemainingMs
+        autoLaunchPausedRemainingMs = -1L
         val task = autoLaunchTask
-        if (task == null) {
-            reversePausedRemainingMs = -1L
-            return
-        }
-        if (CarStateVoice.isReverseGear() || carPlaySuppressed) return
-        reversePausedRemainingMs = -1L
+        if (task == null || carPlaySuppressed) return
         autoLaunchDeadlineMs = android.os.SystemClock.elapsedRealtime() + remaining
-        Log.i(TAG, "R 档退出：恢复音乐自动启动倒计时，剩余 ${remaining}ms")
+        Log.i(TAG, "恢复音乐自动启动倒计时，剩余 ${remaining}ms")
         if (remaining > 0) handler.postDelayed(task, remaining) else task.run()
     }
+
+    private fun shouldPauseAutoLaunch(): Boolean =
+        runCatching { autoLaunchPauseChecker?.invoke() == true }.getOrDefault(false)
 
     /** 挂 P 档：仅当音乐正在播放时暂停一次（等同用户暂停，不自动恢复）；不设持续屏蔽 */
     fun pauseForGearP() {
@@ -794,17 +800,20 @@ class MusicHost(
         val task = Runnable {
             if (carPlaySuppressed) {
                 autoLaunchTask = null
+                autoLaunchPaused = false
                 Log.i(TAG, "CarPlay 已连接，跳过到点的自动启动音乐 $pkg")
                 autoLaunched = false
                 return@Runnable
             }
-            if (CarStateVoice.isReverseGear()) {
-                Log.i(TAG, "到点但挂倒档：暂停音乐自动启动倒计时，等待 R 档退出（$pkg）")
-                reversePausedRemainingMs = 0L
+            if (shouldPauseAutoLaunch()) {
+                Log.i(TAG, "到点但暂停条件生效：暂停音乐自动启动倒计时，等待条件解除（$pkg）")
+                autoLaunchPaused = true
+                autoLaunchPausedRemainingMs = 0L
                 return@Runnable
             }
             autoLaunchTask = null
-            reversePausedRemainingMs = -1L
+            autoLaunchPaused = false
+            autoLaunchPausedRemainingMs = -1L
             prepareAudioSourceForFirstPlay()
             autoLaunchReturnToken = launchPreferredApp(autoReturn = true, returnDelayMs = returnDelayMs)
             // 启动后等 App 冷启动 + MediaSession 就绪，再补一次 play 开始播放；
@@ -814,17 +823,19 @@ class MusicHost(
         }
         autoLaunchTask = task
         autoLaunchDeadlineMs = android.os.SystemClock.elapsedRealtime() + delayMs
-        if (CarStateVoice.isReverseGear()) {
-            reversePausedRemainingMs = delayMs
-            Log.i(TAG, "挂倒档：音乐自动启动倒计时已暂停，剩余 ${delayMs}ms")
+        if (shouldPauseAutoLaunch()) {
+            autoLaunchPaused = true
+            autoLaunchPausedRemainingMs = delayMs
+            Log.i(TAG, "暂停条件下音乐自动启动倒计时先暂停，剩余 ${delayMs}ms")
         } else {
+            autoLaunchPaused = false
             handler.postDelayed(task, delayMs)
         }
     }
 
     /** 自动启动后开始播放：绑定 App 会话就绪且未在播放时补一次 play（幂等，重复调用无害）。 */
     private fun autoPlay() {
-        if (carPlaySuppressed || CarStateVoice.isReverseGear()) return
+        if (carPlaySuppressed || shouldPauseAutoLaunch()) return
         val c = currentController ?: return
         val bound = prefs.getString(KEY_APP, null) ?: return
         if (c.packageName != bound) return

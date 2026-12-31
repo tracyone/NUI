@@ -46,6 +46,10 @@ class NavHost(
     /** 弹出对话框前隐藏悬浮地图，关闭后恢复（由外部注入，与 MusicHost 同模式） */
     var onHideFloat: (() -> Unit)? = null
     var onShowFloat: (() -> Unit)? = null
+    /** 语音导航候选流程占用状态变化（开始搜索/显示弹窗/选中或取消） */
+    var onPickerActiveChanged: ((Boolean) -> Unit)? = null
+    /** 候选地点已选中、即将发起导航（用于取消地图自动启动倒计时，避免导航中被拉回桌面） */
+    var onDestinationPicked: (() -> Unit)? = null
     // 菜单→子对话框链：菜单关闭时若子对话框将接管，则不恢复浮窗
     private var followUpPending = false
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -131,6 +135,15 @@ class NavHost(
     fun isDestinationPickerActive(): Boolean =
         pickerPending || pickerShowScheduled || pickerDialog?.isShowing == true
 
+    private var lastPickerActiveNotified = false
+    /** 候选流程占用状态变化时通知外部（用于暂停/恢复自动启动倒计时） */
+    private fun notifyPickerActiveChanged() {
+        val active = isDestinationPickerActive()
+        if (active == lastPickerActiveNotified) return
+        lastPickerActiveNotified = active
+        runCatching { onPickerActiveChanged?.invoke(active) }
+    }
+
     /** 一键回家（按钮/方向盘共用）：有坐标走坐标导航，无坐标走 naviSpecial */
     fun naviHome() {
         Log.i(TAG, "naviHome() 调用者=${caller()}")
@@ -150,6 +163,9 @@ class NavHost(
         Log.i(TAG, "naviStop() 调用者=${caller()}")
         stopNavigation(context)
     }
+
+    /** 当前绑定的地图是否走本地候选地点界面（非百度地图）。 */
+    fun willShowKeywordPicker(): Boolean = preferredApp() != APP_BAIDU
 
     /**
      * 关键词导航（语音指令「导航到XX」使用）。
@@ -198,6 +214,7 @@ class NavHost(
         pickerGlobalSet = false
         pickerSearchDone = false
         pickerHasAny = false
+        notifyPickerActiveChanged()
 
         // 先收起当前绑定的外部地图浮窗（如高德），避免它压在稍后出现的候选界面之上
         onHideFloat?.invoke()
@@ -243,10 +260,12 @@ class NavHost(
         if (gen != pickerGeneration || pickerCompleted) return
         onHideFloat?.invoke()
         pickerShowScheduled = true
+        notifyPickerActiveChanged()
         // 外部地图浮窗（高德）的关闭是跨进程广播，先隐藏再等一小会儿让浮窗真正退出，
         // 然后才显示候选界面，避免弹窗被更高层级的悬浮窗盖住。
         handler.postDelayed({
             pickerShowScheduled = false
+            notifyPickerActiveChanged()
             if (gen != pickerGeneration || pickerCompleted) return@postDelayed
             lateinit var dlg: DestinationPickerDialog
             dlg = DestinationPickerDialog(
@@ -271,6 +290,8 @@ class NavHost(
         pickerPending = false
         pickerShowScheduled = false
         pickerDialog = null
+        runCatching { onDestinationPicked?.invoke() }
+        notifyPickerActiveChanged()
         Log.i(TAG, "候选列表选中: ${poi.name} source=${poi.source} distance=${poi.distanceMeters} address=${poi.address}")
         NuiToast.show(context, "正在导航至${poi.name}", Toast.LENGTH_SHORT)
         // 导航结束后由 onNavigating 的 returnToNui 恢复浮窗，这里保持浮窗隐藏
@@ -289,6 +310,7 @@ class NavHost(
         pickerShowScheduled = false
         val dlg = pickerDialog
         pickerDialog = null
+        notifyPickerActiveChanged()
         if (dlg != null) runCatching { dlg.dismiss() }
         if (cancelSearch) amapKeywordNav.cancelSearch()
         if (restoreFloat) onShowFloat?.invoke()
