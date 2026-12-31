@@ -1,5 +1,7 @@
 package com.nui.launcher
 
+import android.Manifest
+import android.app.Activity
 import android.app.Dialog
 import android.content.ComponentName
 import android.content.Context
@@ -30,6 +32,7 @@ import com.nui.launcher.voice.VoiceAssist
 /**
  * 首次安装后的设置引导：
  * - 逐项跳转系统页面完成默认桌面 / 悬浮窗 / 无障碍 / 音乐通知使用权授权，返回后自动刷新状态；
+ * - 申请读取视频媒体权限（自带视频播放器需要）；
  * - 选择地图 App 与音乐 App；
  * - 单独控制“启动桌面后自动启动地图/音乐”，默认关闭，避免自动拉起的 App 干扰设置；
  * - 提供地图/音乐自动启动与返回桌面的时刻配置。
@@ -39,6 +42,8 @@ class OnboardingDialog(context: Context) : Dialog(context) {
     companion object {
         private const val PREFS = "nui_onboarding"
         private const val KEY_DONE = "done"
+        private const val KEY_VIDEO_PERM_ASKED = "video_perm_asked"
+        const val REQ_VIDEO_PERMISSION = 1002
 
         fun shouldShow(context: Context): Boolean {
             val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -205,6 +210,13 @@ class OnboardingDialog(context: Context) : Dialog(context) {
             "读取音乐播放状态、歌名与歌词",
             { isMusicNotificationAccessEnabled() },
             { openNotificationListenerSettings() }
+        )
+        addPermissionRow(
+            permCard,
+            "读取视频文件",
+            "自带播放器浏览和播放本地视频需要此权限",
+            { isVideoMediaPermissionGranted() },
+            { requestVideoMediaPermission() }
         )
 
         // ---------- 地图 ----------
@@ -537,6 +549,34 @@ class OnboardingDialog(context: Context) : Dialog(context) {
     private fun openNotificationListenerSettings() {
         val i = Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS")
         if (!startSafely(i)) startSafely(Intent(Settings.ACTION_SETTINGS))
+    }
+
+    private fun videoMediaPermission(): String =
+        if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_VIDEO
+        else Manifest.permission.READ_EXTERNAL_STORAGE
+
+    private fun isVideoMediaPermissionGranted(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+        return context.checkSelfPermission(videoMediaPermission()) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun requestVideoMediaPermission() {
+        if (isVideoMediaPermissionGranted()) return
+        val activity = context as? Activity ?: return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        val perm = videoMediaPermission()
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val asked = prefs.getBoolean(KEY_VIDEO_PERM_ASKED, false)
+        // 已请求过且系统不再允许弹窗（拒绝两次/不再询问）：跳到应用详情页让用户手动开启
+        if (asked && !activity.shouldShowRequestPermissionRationale(perm)) {
+            startSafely(Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:${context.packageName}")
+            ))
+            return
+        }
+        prefs.edit().putBoolean(KEY_VIDEO_PERM_ASKED, true).apply()
+        activity.requestPermissions(arrayOf(perm), REQ_VIDEO_PERMISSION)
     }
 
     private fun startSafely(intent: Intent): Boolean =

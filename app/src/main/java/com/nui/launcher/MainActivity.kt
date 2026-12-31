@@ -2785,6 +2785,9 @@ class MainActivity : AppCompatActivity() {
         if (requestCode == 1001 && WeatherFetcher.hasLocationPermission(this)) {
             tryLoadLocation()
         }
+        if (requestCode == OnboardingDialog.REQ_VIDEO_PERMISSION) {
+            onboardingDialog?.refresh()
+        }
     }
 
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
