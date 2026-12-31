@@ -35,6 +35,7 @@ import com.nui.launcher.AutoReturn
 import com.nui.launcher.car.CarAudioSourceController
 import com.nui.launcher.car.AudioSourceTracker
 import com.nui.launcher.car.CarPlaySession
+import com.nui.launcher.car.CarStateVoice
 import com.nui.launcher.UiTheme
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -297,6 +298,7 @@ class MusicHost(
             Log.i(TAG, "CarPlay 已断开：恢复自动启动音乐判断")
             if (autoLaunchWanted && !autoLaunched &&
                 UiTheme.musicAutoLaunchEnabled(context) &&
+                !CarStateVoice.isReverseGear() &&
                 !runCatching { CarPlaySession.isLinked(context) }.getOrDefault(false)
             ) {
                 prefs.getString(KEY_APP, null)?.let { scheduleAutoLaunch(it) }
@@ -315,6 +317,17 @@ class MusicHost(
             Log.i(TAG, "检测到外部音频源：暂停音乐 ${c.packageName}")
         }
         onExternalAudioSource?.invoke()
+    }
+
+    /** 挂倒档：取消尚未执行的自动启动音乐及自动播放，避免遮挡倒车画面 */
+    fun cancelPendingAutoLaunchForReverse() {
+        val task = autoLaunchTask
+        if (task != null) {
+            handler.removeCallbacks(task)
+            autoLaunchTask = null
+            Log.i(TAG, "挂倒档：取消待执行的自动启动音乐")
+        }
+        cancelAllAuto()
     }
 
     /** 挂 P 档：仅当音乐正在播放时暂停一次（等同用户暂停，不自动恢复）；不设持续屏蔽 */
@@ -736,6 +749,11 @@ class MusicHost(
         if (autoLaunched) return
         if (!UiTheme.musicAutoLaunchEnabled(context)) return
         val pkg = prefs.getString(KEY_APP, null) ?: return
+        if (CarStateVoice.isReverseGear()) {
+            Log.i(TAG, "挂倒档：跳过自动启动音乐（$pkg）")
+            autoLaunched = true
+            return
+        }
         autoLaunchWanted = true
         // 直接在首次调度前读一次 USB 连接状态：NUI 启动前手机已连接时，
         // 桌面占位/主线程状态可能还没同步，不能等 CarPlay 检测回调再拦，否则定时任务已经排上。
@@ -751,6 +769,11 @@ class MusicHost(
     /** 按配置延迟自动启动绑定音乐；调用前需确认未处于 CarPlay 屏蔽状态 */
     private fun scheduleAutoLaunch(pkg: String) {
         if (autoLaunched || carPlaySuppressed) return
+        if (CarStateVoice.isReverseGear()) {
+            Log.i(TAG, "挂倒档：不调度自动启动音乐（$pkg）")
+            autoLaunched = true
+            return
+        }
         autoLaunched = true
         val delaySec = UiTheme.musicAutoLaunchDelaySec(context)
         val returnSec = UiTheme.musicAutoReturnDelaySec(context)
@@ -761,6 +784,10 @@ class MusicHost(
             if (carPlaySuppressed) {
                 Log.i(TAG, "CarPlay 已连接，跳过到点的自动启动音乐 $pkg")
                 autoLaunched = false
+                return@Runnable
+            }
+            if (CarStateVoice.isReverseGear()) {
+                Log.i(TAG, "挂倒档：跳过到点的自动启动音乐 $pkg")
                 return@Runnable
             }
             prepareAudioSourceForFirstPlay()
@@ -776,7 +803,7 @@ class MusicHost(
 
     /** 自动启动后开始播放：绑定 App 会话就绪且未在播放时补一次 play（幂等，重复调用无害）。 */
     private fun autoPlay() {
-        if (carPlaySuppressed) return
+        if (carPlaySuppressed || CarStateVoice.isReverseGear()) return
         val c = currentController ?: return
         val bound = prefs.getString(KEY_APP, null) ?: return
         if (c.packageName != bound) return

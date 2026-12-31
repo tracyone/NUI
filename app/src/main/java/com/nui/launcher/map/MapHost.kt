@@ -25,6 +25,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.edit
 import com.nui.launcher.UiTheme
+import com.nui.launcher.car.CarStateVoice
 import com.google.android.material.card.MaterialCardView
 import org.osmdroid.config.Configuration
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
@@ -398,6 +399,9 @@ class MapHost(
             if (autoLaunch && !autoLaunched) {
                 if (suppressed) {
                     Log.d(TAG, "start: map auto-launch deferred (carplay placeholder)")
+                } else if (CarStateVoice.isReverseGear()) {
+                    Log.i(TAG, "start: 挂倒档中，跳过自动启动地图")
+                    autoLaunched = true
                 } else {
                     scheduleLaunchAndReturnHome()
                     autoLaunched = true
@@ -410,8 +414,13 @@ class MapHost(
         prefs.edit { putString(KEY_SOURCE, source.id) }
         render(source)
         if (autoLaunch) autoLaunchWanted = true
-        // 用户主动切换/选择地图：每次都尝试启动外部地图（如高德），不受首次自动启动标记限制
+        // 用户主动切换/选择地图：每次都会尝试启动外部地图（如高德），但倒档期间不自动拉起遮挡倒车画面
         if (autoLaunch && !autoLaunchWantedBlocked()) {
+            if (CarStateVoice.isReverseGear()) {
+                Log.i(TAG, "select: 挂倒档中，跳过自动启动地图")
+                autoLaunched = true
+                return
+            }
             autoReturnPending = true
             scheduleLaunchAndReturnHome()
             // 同步置位，避免随后 Activity 重建时的 start() 再次自动启动造成重复
@@ -437,7 +446,11 @@ class MapHost(
             if (cameraOverlayActive) sendCameraOverlayNow(force = true)
             if (autoLaunchWanted && !autoLaunched) {
                 autoLaunched = true
-                scheduleLaunchAndReturnHome()
+                if (CarStateVoice.isReverseGear()) {
+                    Log.i(TAG, "setSuppressed(false): 挂倒档中，跳过补发自动启动地图")
+                } else {
+                    scheduleLaunchAndReturnHome()
+                }
             }
         }
     }
@@ -468,6 +481,10 @@ class MapHost(
             if (suppressed) {
                 Log.i(TAG, "跳过到点的自动启动地图（CarPlay 屏蔽）")
                 autoLaunched = false
+                return@Runnable
+            }
+            if (CarStateVoice.isReverseGear()) {
+                Log.i(TAG, "跳过到点的自动启动地图（挂倒档）")
                 return@Runnable
             }
             launchAndReturnHome()
@@ -544,6 +561,16 @@ class MapHost(
         pendingReturnShow = false
         autoReturnPending = false
         onAutoReturnDone?.invoke()
+    }
+
+    /** 挂倒档：取消尚未执行的地图自动启动；已经启动的自动返回流程保持不动，让地图按时回桌面 */
+    fun cancelPendingAutoLaunchForReverse() {
+        if (autoLaunchTask != null && autoReturnToken == null) {
+            clearAutoLaunch()
+            autoReturnPending = false
+            pendingReturnShow = false
+            Log.i(TAG, "挂倒档：取消待执行的地图自动启动")
+        }
     }
 
     /** 取消尚未执行的"自动返回桌面"（不影响已经发出的那一次） */

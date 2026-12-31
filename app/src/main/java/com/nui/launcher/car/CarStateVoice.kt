@@ -514,8 +514,11 @@ object CarStateVoice {
     private val doorOpen = ConcurrentHashMap<Int, Boolean>()
     @Volatile private var gearChangeOwner: Any? = null
     @Volatile private var gearChangeListener: ((String) -> Unit)? = null
+    /** 当前是否处于倒档 R（供桌面自动启动地图/音乐前检查） */
+    @Volatile private var reverseGear = false
+    fun isReverseGear(): Boolean = reverseGear
 
-    /** 复用现有档位监听回调：档位实际切换时通知（不新增属性监听/检测） */
+    /** 复用现有档位监听回调：档位实际切换时通知（P/D/N/R；不新增属性监听/检测） */
     @Synchronized
     fun setGearChangeListener(owner: Any, listener: ((String) -> Unit)?) {
         if (listener == null) {
@@ -541,6 +544,7 @@ object CarStateVoice {
             val seedGearRaw = readInt(pm, PROP_GEAR_SELECTION, 0) ?: readInt(pm, PROP_CURRENT_GEAR, 0)
             lastGearRaw = seedGearRaw
             lastGear = decodeGear(seedGearRaw)
+            reverseGear = lastGear == "R"
             gearSeeded = lastGear != null
             for (area in DOOR_AREAS) {
                 val v = readInt(pm, PROP_DOOR_OPEN_STATUS, area)
@@ -672,12 +676,12 @@ object CarStateVoice {
         }
         if (gear == prev) return
         lastGear = gear
-        if (gear == "P") {
-            val cb = gearChangeListener
-            if (cb != null) {
-                runCatching { cb(gear) }
-                    .onFailure { Log.w(TAG, "P 档联动回调失败：${it.message}") }
-            }
+        reverseGear = gear == "R"
+        if (reverseGear) Log.i(TAG, "检测到倒档 R：后续自动启动地图/音乐将被阻止")
+        val cb = gearChangeListener
+        if (cb != null) {
+            runCatching { cb(gear) }
+                .onFailure { Log.w(TAG, "档位联动回调失败：${it.message}") }
         }
         val mode = gearVoiceMode(ctx, gear)
         if (mode == VOICE_MODE_OFF) {
