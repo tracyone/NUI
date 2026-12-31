@@ -2373,11 +2373,12 @@ class MainActivity : AppCompatActivity() {
         CarPlaySession.addListener(carPlaySessionListener)
         if (CarPlaySession.isForeground) binding.root.post { onCarPlayForegroundChanged(true) }
 
-        // 档位联动：复用挂档语音现有档位监听回调（不新增检测）；P 档回桌面暂停媒体，R 档阻止自动启动
+        // 档位联动：复用挂档语音现有档位监听回调（不新增检测）；P 档回桌面暂停媒体，R 档暂停自动启动倒计时
         com.nui.launcher.car.CarStateVoice.setGearChangeListener(this) { gear ->
             when (gear) {
-                "P" -> runOnUiThread { onGearParked() }
-                "R" -> runOnUiThread { onGearReverse() }
+                "P" -> runOnUiThread { onGearParked(); onGearReverseChanged(false) }
+                "R" -> runOnUiThread { onGearReverseChanged(true) }
+                else -> runOnUiThread { onGearReverseChanged(false) }
             }
         }
 
@@ -2650,12 +2651,17 @@ class MainActivity : AppCompatActivity() {
         com.nui.launcher.fuel.FuelTracker.onGearParked(applicationContext)
     }
 
-    /** 挂倒档：取消本次启动中尚未执行的地图/音乐自动启动，避免遮挡倒车画面 */
-    private fun onGearReverse() {
+    /** 倒档联动：进入 R 档暂停地图/音乐自动启动倒计时，退出 R 档后按剩余时间恢复 */
+    private fun onGearReverseChanged(reverse: Boolean) {
         if (isFinishing || isDestroyed) return
-        Log.i("NUI.Main", "挂 R 档：阻止自动启动地图/音乐")
-        if (::mapHost.isInitialized) mapHost.cancelPendingAutoLaunchForReverse()
-        if (::musicHost.isInitialized) musicHost.cancelPendingAutoLaunchForReverse()
+        if (reverse) {
+            Log.i("NUI.Main", "挂 R 档：暂停地图/音乐自动启动倒计时")
+            if (::mapHost.isInitialized) mapHost.pauseAutoLaunchForReverse()
+            if (::musicHost.isInitialized) musicHost.pauseAutoLaunchForReverse()
+        } else {
+            if (::mapHost.isInitialized) mapHost.resumeAutoLaunchAfterReverse()
+            if (::musicHost.isInitialized) musicHost.resumeAutoLaunchAfterReverse()
+        }
     }
 
     /** 首次启动天气播报延迟（ms）：等高德自动启动返回桌面（约10s）并留出操作时间，30 秒后再播 */

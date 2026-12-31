@@ -61,6 +61,9 @@ class MapHost(
     private var autoReturnPending = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private var autoLaunchTask: Runnable? = null
+    /** 地图自动启动倒计时截止时刻（elapsedRealtime）与 R 档暂停时剩余毫秒 */
+    private var autoLaunchDeadlineMs = 0L
+    private var reversePausedRemainingMs = -1L
     /** CarPlay 连接时桌面需要显示 CarPlay 占位而非悬浮地图：抑制浮窗/分割条/自动启动 */
     private var suppressed = false
     /** start/select 曾请求过自动启动地图（等抑制解除后再补启动） */
@@ -399,10 +402,8 @@ class MapHost(
             if (autoLaunch && !autoLaunched) {
                 if (suppressed) {
                     Log.d(TAG, "start: map auto-launch deferred (carplay placeholder)")
-                } else if (CarStateVoice.isReverseGear()) {
-                    Log.i(TAG, "start: 挂倒档中，跳过自动启动地图")
-                    autoLaunched = true
                 } else {
+                    // 挂倒档时 scheduleLaunchAndReturnHome 会把倒计时暂停，R 档退出后继续
                     scheduleLaunchAndReturnHome()
                     autoLaunched = true
                 }
@@ -414,13 +415,8 @@ class MapHost(
         prefs.edit { putString(KEY_SOURCE, source.id) }
         render(source)
         if (autoLaunch) autoLaunchWanted = true
-        // 用户主动切换/选择地图：每次都会尝试启动外部地图（如高德），但倒档期间不自动拉起遮挡倒车画面
+        // 用户主动切换/选择地图：每次都会尝试启动外部地图（如高德）；倒档期间倒计时暂停，退出 R 后继续
         if (autoLaunch && !autoLaunchWantedBlocked()) {
-            if (CarStateVoice.isReverseGear()) {
-                Log.i(TAG, "select: 挂倒档中，跳过自动启动地图")
-                autoLaunched = true
-                return
-            }
             autoReturnPending = true
             scheduleLaunchAndReturnHome()
             // 同步置位，避免随后 Activity 重建时的 start() 再次自动启动造成重复
@@ -446,11 +442,7 @@ class MapHost(
             if (cameraOverlayActive) sendCameraOverlayNow(force = true)
             if (autoLaunchWanted && !autoLaunched) {
                 autoLaunched = true
-                if (CarStateVoice.isReverseGear()) {
-                    Log.i(TAG, "setSuppressed(false): 挂倒档中，跳过补发自动启动地图")
-                } else {
-                    scheduleLaunchAndReturnHome()
-                }
+                scheduleLaunchAndReturnHome()
             }
         }
     }
@@ -484,13 +476,23 @@ class MapHost(
                 return@Runnable
             }
             if (CarStateVoice.isReverseGear()) {
-                Log.i(TAG, "跳过到点的自动启动地图（挂倒档）")
+                Log.i(TAG, "到点但挂倒档：暂停地图自动启动倒计时，等待 R 档退出")
+                reversePausedRemainingMs = 0L
                 return@Runnable
             }
+            reversePausedRemainingMs = -1L
             launchAndReturnHome()
         }
         autoLaunchTask = task
-        if (launchDelayMs > 0) mainHandler.postDelayed(task, launchDelayMs) else task.run()
+        autoLaunchDeadlineMs = android.os.SystemClock.elapsedRealtime() + launchDelayMs
+        if (CarStateVoice.isReverseGear()) {
+            reversePausedRemainingMs = launchDelayMs
+            Log.i(TAG, "挂倒档：地图自动启动倒计时已暂停，剩余 ${launchDelayMs}ms")
+        } else if (launchDelayMs > 0) {
+            mainHandler.postDelayed(task, launchDelayMs)
+        } else {
+            task.run()
+        }
     }
 
     /**
@@ -551,6 +553,8 @@ class MapHost(
     private fun clearAutoLaunch() {
         autoLaunchTask?.let { mainHandler.removeCallbacks(it) }
         autoLaunchTask = null
+        autoLaunchDeadlineMs = 0L
+        reversePausedRemainingMs = -1L
     }
 
     /** 启动失败/无需启动：结束自动返回流程并通知等待方 */
@@ -563,14 +567,30 @@ class MapHost(
         onAutoReturnDone?.invoke()
     }
 
-    /** 挂倒档：取消尚未执行的地图自动启动；已经启动的自动返回流程保持不动，让地图按时回桌面 */
-    fun cancelPendingAutoLaunchForReverse() {
-        if (autoLaunchTask != null && autoReturnToken == null) {
-            clearAutoLaunch()
-            autoReturnPending = false
-            pendingReturnShow = false
-            Log.i(TAG, "挂倒档：取消待执行的地图自动启动")
+    /** 挂倒档：暂停尚未到点的地图自动启动倒计时（保留剩余时间），R 档退出后由 resumeAutoLaunchAfterReverse 继续 */
+    fun pauseAutoLaunchForReverse() {
+        val task = autoLaunchTask ?: return
+        if (autoReturnToken != null) return // 地图已经拉起，不存在倒计时可暂停
+        if (reversePausedRemainingMs >= 0) return
+        mainHandler.removeCallbacks(task)
+        reversePausedRemainingMs = (autoLaunchDeadlineMs - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+        Log.i(TAG, "挂倒档：暂停地图自动启动倒计时，剩余 ${reversePausedRemainingMs}ms")
+    }
+
+    /** R 档退出：按暂停时保存的剩余时间继续地图自动启动倒计时 */
+    fun resumeAutoLaunchAfterReverse() {
+        val remaining = reversePausedRemainingMs
+        if (remaining < 0) return
+        val task = autoLaunchTask
+        if (task == null) {
+            reversePausedRemainingMs = -1L
+            return
         }
+        if (CarStateVoice.isReverseGear() || suppressed) return
+        reversePausedRemainingMs = -1L
+        autoLaunchDeadlineMs = android.os.SystemClock.elapsedRealtime() + remaining
+        Log.i(TAG, "R 档退出：恢复地图自动启动倒计时，剩余 ${remaining}ms")
+        if (remaining > 0) mainHandler.postDelayed(task, remaining) else task.run()
     }
 
     /** 取消尚未执行的"自动返回桌面"（不影响已经发出的那一次） */

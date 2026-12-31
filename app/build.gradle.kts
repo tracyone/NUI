@@ -12,8 +12,8 @@ android {
         applicationId = "com.nui.launcher"
         minSdk = 21
         targetSdk = 34
-        versionCode = 145
-        versionName = "0.1.45"
+        versionCode = 146
+        versionName = "0.1.46"
         // ABI 由 productFlavors 拆分（arm32 / arm64），见下
     }
 
