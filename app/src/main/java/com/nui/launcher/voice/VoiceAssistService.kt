@@ -335,6 +335,10 @@ class VoiceAssistService : AccessibilityService() {
         if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount != 0) return false
         // 桌面在前台：交给 MainActivity
         if (appWindowVisible(packageName)) return false
+        if (KeyMapConfig.isKeyMapBlocked(this, event.keyCode)) {
+            Log.d(TAG, "当前为车机自带 QQ 音乐音源，忽略全局按键映射 keyCode=${event.keyCode}")
+            return false
+        }
         val rec = KeyMapConfig.load(this).firstOrNull { it.keyCode == event.keyCode } ?: return false
         return when (rec.action) {
             KeyMapConfig.ACTION_CLIMATE_TOGGLE -> {

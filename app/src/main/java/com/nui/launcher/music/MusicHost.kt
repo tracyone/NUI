@@ -493,6 +493,8 @@ class MusicHost(
     private var displayedExternalSource: Int? = null
     /** 当前外部音源卡片显示的标题（在线音乐下 QQ音乐/听伴会共用 LAS=4，需要按标题判断重绘） */
     private var displayedExternalLabel: String? = null
+    /** 当前显示的是绑定自带 QQ 音乐但在非 QQ 源时的启动卡 */
+    private var displayedBoundQqStart = false
     /** 外部音频源被按键/卡片按钮暂停后，同步刷新播放/暂停按钮图标 */
     private val audioPauseListener: (Boolean) -> Unit = {
         val source = AudioSourceTracker.current
@@ -695,6 +697,7 @@ class MusicHost(
         }
         displayedExternalSource = null
         displayedExternalLabel = null
+        displayedBoundQqStart = false
         try {
             val controllers = sessionManager.getActiveSessions(notificationListener)
             hasPermission = true
@@ -931,12 +934,20 @@ class MusicHost(
      * 当前车机主音频源不是“我的音乐”时，音乐区域只显示音频源提示（FM/AM/QQ 音乐/蓝牙音乐/CarPlay），
      * 同时清掉旧歌曲信息、封面背景、歌词和悬浮歌词，避免仍显示音乐相关内容。
      */
-    private fun renderAudioSource(source: Int, force: Boolean = false) {
+    private fun renderAudioSource(
+        source: Int,
+        force: Boolean = false,
+        labelOverride: String? = null,
+        boundQqStart: Boolean = false,
+    ) {
         if (uiSuspended) return
-        val label = AudioSourceTracker.label(source)
-        if (!force && displayedExternalSource == source && displayedExternalLabel == label && container.childCount > 0) return
+        val label = labelOverride ?: AudioSourceTracker.label(source)
+        if (!force && displayedExternalSource == source && displayedExternalLabel == label &&
+            displayedBoundQqStart == boundQqStart && container.childCount > 0
+        ) return
         displayedExternalSource = source
         displayedExternalLabel = label
+        displayedBoundQqStart = boundQqStart
         currentController?.unregisterCallback(metadataCallback)
         registeredControllers.remove(currentController)
         currentController = null
@@ -986,17 +997,53 @@ class MusicHost(
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         })
+        // 绑定自带 QQ 音乐：没有 MediaSession，但音频源卡片/启动卡需要保留上下首按钮
+        val showQqSkip = boundQqStart || (
+            source == AudioSourceTracker.LAS_ONLINEMUSIC &&
+                AudioSourceTracker.isBuiltInQqMusic() &&
+                MusicHost.isBuiltInQqBound(context)
+            )
+        if (showQqSkip) {
+            v.addView(ctrlBtn(android.R.drawable.ic_media_previous) {
+                sendBoundBuiltInQqCommand("PRE")
+            }, LinearLayout.LayoutParams(dp(44), dp(44)).apply {
+                marginStart = dp(4)
+                marginEnd = dp(2)
+            })
+        }
         // 外部音源卡片只认原厂 Power AV 静音位，避免硬件 Power 状态变化后使用过期的内存标记
-        val paused = CarAudioSourceController.isPowerKeyAudioMuted(context)
-            ?: KeyMapMusicToggle.isPaused()
+        val paused = if (boundQqStart) true else {
+            CarAudioSourceController.isPowerKeyAudioMuted(context)
+                ?: KeyMapMusicToggle.isPaused()
+        }
         val pauseBtn = playBtn(
             if (paused) android.R.drawable.ic_media_play else android.R.drawable.ic_media_pause,
         ) {
-            KeyMapMusicToggle.toggle(context, this@MusicHost, null)
+            if (boundQqStart) {
+                if (hasPermission) {
+                    prepareAudioSourceForFirstPlay()
+                    launchPreferredApp()
+                } else {
+                    requestPermission()
+                }
+            } else {
+                KeyMapMusicToggle.toggle(context, this@MusicHost, null)
+            }
         }.apply {
             contentDescription = if (paused) "播放" else "暂停"
         }
-        v.addView(pauseBtn, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(8) })
+        v.addView(pauseBtn, LinearLayout.LayoutParams(dp(48), dp(48)).apply {
+            marginStart = if (showQqSkip) dp(2) else dp(8)
+            marginEnd = if (showQqSkip) dp(2) else 0
+        })
+        if (showQqSkip) {
+            v.addView(ctrlBtn(android.R.drawable.ic_media_next) {
+                sendBoundBuiltInQqCommand("NEXT")
+            }, LinearLayout.LayoutParams(dp(44), dp(44)).apply {
+                marginStart = dp(2)
+                marginEnd = dp(4)
+            })
+        }
         container.addView(v, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER,
         ))
@@ -1005,6 +1052,16 @@ class MusicHost(
         // 负一屏音乐区不保留旧歌曲信息，但播放/暂停按钮状态同步当前外部音源
         onMinusMusic?.invoke("", "", null, !paused)
         emitMinusLyric("", "")
+    }
+
+    /** 绑定自带 QQ 音乐时发送上下首等播放控制指令 */
+    private fun sendBoundBuiltInQqCommand(command: String) {
+        val appCtx = context.applicationContext
+        KeyMapMusicToggle.onAudioSourceChanged(appCtx, AudioSourceTracker.current)
+        if (CarAudioSourceController.isPowerKeyAudioMuted(appCtx) == true) {
+            CarAudioSourceController.setPowerKeyAudioMuted(appCtx, false)
+        }
+        CarAudioSourceController.sendBuiltInQqCommand(appCtx, command)
     }
 
     /** 渲染播放中：封面 + 标题 + 艺术家 + 控制按钮 + 歌词（竖排） */
@@ -1016,6 +1073,7 @@ class MusicHost(
         }
         displayedExternalSource = null
         displayedExternalLabel = null
+        displayedBoundQqStart = false
         // 注销旧控制器回调，注册新控制器回调（切歌时自动刷新封面）
         currentController?.unregisterCallback(metadataCallback)
         registeredControllers.remove(currentController)
@@ -1606,8 +1664,17 @@ class MusicHost(
             renderAudioSource(it)
             return
         }
+        if (MusicHost.isBuiltInQqBound(context)) {
+            renderAudioSource(
+                AudioSourceTracker.LAS_ONLINEMUSIC,
+                labelOverride = "QQ音乐",
+                boundQqStart = true,
+            )
+            return
+        }
         displayedExternalSource = null
         displayedExternalLabel = null
+        displayedBoundQqStart = false
         // 注销元数据回调 + 停歌词刷新 + 清缓存（真正没会话时复位）
         currentController?.unregisterCallback(metadataCallback)
         registeredControllers.remove(currentController)
@@ -1705,6 +1772,12 @@ class MusicHost(
     private fun launchPreferredApp(autoReturn: Boolean = true, returnDelayMs: Long = 3000L): Int? {
         val pkg = prefs.getString(KEY_APP, null)
         if (pkg != null) {
+            // 绑定车机自带 QQ 音乐：主动把音频源切到在线音乐 QQ，并通知 QQ 播放
+            if (pkg == AudioSourceTracker.BUILTIN_QQ_MUSIC_PACKAGE) {
+                CarAudioSourceController.ensureBuiltInQqMusicSource(
+                    context.applicationContext, "启动车机自带 QQ 音乐"
+                )
+            }
             // 车机版音乐 App（如酷我车机版）可能没有 LAUNCHER activity，getLaunchIntentForPackage 返回 null，
             // 用 ACTION_MAIN + CATEGORY_LAUNCHER + setPackage 兜底显式启动
             val i = context.packageManager.getLaunchIntentForPackage(pkg)
@@ -2814,6 +2887,10 @@ class MusicHost(
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .getString(KEY_APP, null)
 
+        /** “我的音乐”是否绑定了车机固件自带 QQ 音乐 */
+        fun isBuiltInQqBound(context: Context): Boolean =
+            boundPackage(context) == AudioSourceTracker.BUILTIN_QQ_MUSIC_PACKAGE
+
         /** 读取音乐外观，默认经典 */
         fun musicStyle(context: Context): MusicStyle =
             if (context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -2880,6 +2957,7 @@ class MusicHost(
 
         // 常见音乐 App 包名（用于启动卡选择列表，含车机版。QQ 音乐系列覆盖手机版/车机版/TV版/平板版/爱趣听）
         val MUSIC_PACKAGES = setOf(
+            AudioSourceTracker.BUILTIN_QQ_MUSIC_PACKAGE,
             "com.netease.cloudmusic",
             "com.tencent.qqmusic",
             "com.tencent.qqmusiccar",

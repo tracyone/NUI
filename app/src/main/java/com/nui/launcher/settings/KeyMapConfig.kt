@@ -1,6 +1,8 @@
 package com.nui.launcher.settings
 
 import android.content.Context
+import com.nui.launcher.car.AudioSourceTracker
+import com.nui.launcher.music.MusicHost
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -18,6 +20,21 @@ object KeyMapConfig {
     const val ACTION_NAV_COMPANY = "nav_company"
     const val ACTION_TOGGLE_DOCK = "toggle_dock"
     const val ACTION_CLIMATE_TOGGLE = "climate_toggle"
+
+    /** 方向盘上一首/下一首按键 */
+    const val KEY_MEDIA_PREV = 274
+    const val KEY_MEDIA_NEXT = 275
+
+    /**
+     * 车机自带 QQ 音乐场景下，274/275 不接管映射，交回系统/QQ 音乐处理：
+     *  1. 当前主音频源就是自带 QQ 音乐（LAS=4 且 LAST_MEDIA_MODE=10）；
+     *  2. “我的音乐”绑定的 App 是固件自带 QQ 音乐（com.humaxdigital.automotive.qqmusic）。
+     */
+    fun isKeyMapBlocked(context: Context?, keyCode: Int): Boolean {
+        if (keyCode != KEY_MEDIA_PREV && keyCode != KEY_MEDIA_NEXT) return false
+        if (AudioSourceTracker.isBuiltInQqMusic()) return true
+        return context != null && MusicHost.isBuiltInQqBound(context)
+    }
 
     val ACTIONS = linkedMapOf(
         ACTION_MUSIC_NEXT to "音乐·下一首",

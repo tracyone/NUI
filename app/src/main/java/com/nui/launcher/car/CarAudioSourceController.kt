@@ -6,7 +6,9 @@ import android.content.Context
 import android.content.Intent
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.util.Log
+import com.nui.launcher.music.MusicHost
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -27,7 +29,7 @@ object CarAudioSourceController {
         "com.humaxdigital.automotive.ACTION_MODE_CHANGE_MY_MUSIC"
 
     /** 原厂在线音乐 App（QQ音乐/听伴）的 DuerOS 控制广播接收器 */
-    private const val QQ_MUSIC_PACKAGE = "com.humaxdigital.automotive.qqmusic"
+    private const val QQ_MUSIC_PACKAGE = AudioSourceTracker.BUILTIN_QQ_MUSIC_PACKAGE
     private const val QQ_MUSIC_DUER_RECEIVER =
         "com.humaxdigital.automotive.qqmusic.receiver.DuerOSReceiver"
     private const val TINGBAN_PACKAGE = "com.humaxdigital.automotive.kaolafm"
@@ -55,13 +57,19 @@ object CarAudioSourceController {
     }
 
     /**
-     * NUI 第一次尝试播放音乐：检查当前音频通道，不是我的音乐（LAS_USB=3）则切换过去。
-     * 整个进程只执行一次，后续播放不再重复查询/切换。
+     * NUI 尝试播放绑定音乐前检查/切换音频源：
+     * - 绑定车机自带 QQ 音乐时，目标源是在线音乐 QQ（LAS=4 + LAST_MEDIA_MODE=10），每次检查确保切过去；
+     * - 其他绑定 App：当前不是我的音乐（LAS_USB=3）则切换过去，整个进程只执行一次。
      */
     @Synchronized
     fun ensureMyMusicSourceOnFirstPlay(ctx: Context) {
-        if (!firstPlaySourceChecked.compareAndSet(false, true)) return
         val appCtx = ctx.applicationContext
+        if (MusicHost.isBuiltInQqBound(appCtx)) {
+            // 只先切路由；真正拉起/播放时由 launchPreferredApp 发 PLAY，避免重复指令
+            ensureBuiltInQqMusicSourceNow(appCtx, "首次播放音乐", sendPlay = false)
+            return
+        }
+        if (!firstPlaySourceChecked.compareAndSet(false, true)) return
         val current = CarProps.getAudioSource(appCtx)
         if (current == LAS_USB) {
             Log.i(TAG, "首次播放音乐：当前已是我的音乐 LAS=$current")
@@ -69,6 +77,37 @@ object CarAudioSourceController {
         }
         Log.i(TAG, "首次播放音乐：当前音频源 LAS=${current ?: "unknown"} 不是我的音乐，切换")
         switchToMyMusic(appCtx, "首次播放音乐")
+    }
+
+    /** 绑定自带 QQ 音乐时，主动确保车机音频源切到 QQ 音乐（异步执行） */
+    fun ensureBuiltInQqMusicSource(ctx: Context, reason: String) {
+        val appCtx = ctx.applicationContext
+        if (!MusicHost.isBuiltInQqBound(appCtx)) return
+        executor.execute { ensureBuiltInQqMusicSourceNow(appCtx, reason, sendPlay = true) }
+    }
+
+    /**
+     * 绑定自带 QQ 音乐时发送播放控制指令（PRE/NEXT/PLAY/PAUSE）。
+     * 若当前不在 QQ 音频源，先切到 QQ 音频源再发指令。
+     */
+    fun sendBuiltInQqCommand(ctx: Context, command: String) {
+        val appCtx = ctx.applicationContext
+        if (!MusicHost.isBuiltInQqBound(appCtx)) return
+        executor.execute {
+            val current = CarProps.getAudioSource(appCtx)
+            val mode = runCatching {
+                Settings.Global.getInt(appCtx.contentResolver, LAST_MEDIA_MODE_KEY, -1)
+            }.getOrDefault(-1)
+            val alreadyOnQq = current == AudioSourceTracker.LAS_ONLINEMUSIC &&
+                mode == AudioSourceTracker.ONLINE_MODE_QQ_MUSIC
+            if (!alreadyOnQq) {
+                switchToBuiltInQqMusic(appCtx, "绑定 QQ 音乐指令 $command", sendPlay = false)
+            }
+            val sent = sendOnlineMusicCommand(
+                appCtx, AudioSourceTracker.ONLINE_MODE_QQ_MUSIC, command
+            )
+            Log.i(TAG, "绑定 QQ 音乐指令 $command：已切到QQ=$alreadyOnQq 发送=$sent")
+        }
     }
 
     /**
@@ -91,6 +130,55 @@ object CarAudioSourceController {
             switchToMyMusic(appCtx, reason)
             if (onDone != null) Handler(Looper.getMainLooper()).post(onDone)
         }
+    }
+
+    /**
+     * 绑定车机自带 QQ 音乐时的音频源切换：
+     * 1. 发 QQ DuerOSReceiver 的 PLAY 指令启动/恢复 QQ 音乐；
+     * 2. 尝试写入 LAST_MEDIA_MODE=10（无权限则忽略，QQ 播放时系统会自行更新）；
+     * 3. 将输出路由切到在线音乐 LAS=4。
+     */
+    private fun switchToBuiltInQqMusic(ctx: Context, reason: String, sendPlay: Boolean = true) {
+        val playSent = if (sendPlay) {
+            sendOnlineMusicCommand(ctx, AudioSourceTracker.ONLINE_MODE_QQ_MUSIC, "PLAY")
+        } else {
+            false
+        }
+        val modeOk = runCatching {
+            Settings.Global.putInt(
+                ctx.contentResolver,
+                LAST_MEDIA_MODE_KEY,
+                AudioSourceTracker.ONLINE_MODE_QQ_MUSIC
+            )
+            true
+        }.getOrDefault(false)
+        val routeOk = CarProps.setAudioSource(ctx, AudioSourceTracker.LAS_ONLINEMUSIC)
+        Log.i(
+            TAG,
+            "$reason：切换音频源到车机自带 QQ 音乐 " +
+                "playCmd=$playSent modeOk=$modeOk routeOk=$routeOk"
+        )
+    }
+
+    private fun ensureBuiltInQqMusicSourceNow(ctx: Context, reason: String, sendPlay: Boolean) {
+        val current = CarProps.getAudioSource(ctx)
+        val mode = runCatching {
+            Settings.Global.getInt(ctx.contentResolver, LAST_MEDIA_MODE_KEY, -1)
+        }.getOrDefault(-1)
+        if (current == AudioSourceTracker.LAS_ONLINEMUSIC &&
+            mode == AudioSourceTracker.ONLINE_MODE_QQ_MUSIC
+        ) {
+            if (!sendPlay) {
+                Log.i(TAG, "$reason：当前已是车机自带 QQ 音乐音频源")
+                return
+            }
+            val playSent = sendOnlineMusicCommand(
+                ctx, AudioSourceTracker.ONLINE_MODE_QQ_MUSIC, "PLAY"
+            )
+            Log.i(TAG, "$reason：当前已是车机自带 QQ 音乐音频源，发送 PLAY playCmd=$playSent")
+            return
+        }
+        switchToBuiltInQqMusic(ctx, reason, sendPlay)
     }
 
     /**
@@ -158,6 +246,7 @@ object CarAudioSourceController {
 
     /** 原厂 AUDIO_MUTE_ID_AV，Power 键关闭音频使用的静音位 */
     private const val MUTE_ID_AV = 1
+    private const val LAST_MEDIA_MODE_KEY = "android.extension.car.LAST_MEDIA_MODE"
 
     /**
      * 按键映射非“我的音乐”音源暂停/播放专用：复刻原厂 Power 键的关闭音频处理。
@@ -189,6 +278,10 @@ object CarAudioSourceController {
 
     @Synchronized
     private fun switchToMyMusic(ctx: Context, reason: String) {
+        if (MusicHost.isBuiltInQqBound(ctx)) {
+            switchToBuiltInQqMusic(ctx, reason)
+            return
+        }
         val intent = Intent(ACTION_MODE_CHANGE_MY_MUSIC).apply {
             component = ComponentName(MY_MUSIC_PACKAGE, MY_MUSIC_RECEIVER)
             putExtra("change_option", false)

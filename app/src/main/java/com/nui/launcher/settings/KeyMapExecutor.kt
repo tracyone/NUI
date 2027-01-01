@@ -1,6 +1,7 @@
 package com.nui.launcher.settings
 
 import android.content.Context
+import android.util.Log
 import com.nui.launcher.UiTheme
 import com.nui.launcher.climate.ClimateHost
 import com.nui.launcher.music.MusicHost
@@ -19,6 +20,10 @@ object KeyMapExecutor {
         onSystemDockToggle: (() -> Unit)? = null,
         onClimateToggle: (() -> Unit)? = null,
     ): Boolean {
+        if (KeyMapConfig.isKeyMapBlocked(context, keyCode)) {
+            Log.d("NUI.KeyMap", "当前为车机自带 QQ 音乐音源，忽略按键映射 keyCode=$keyCode")
+            return false
+        }
         val rec = KeyMapConfig.load(context).firstOrNull { it.keyCode == keyCode } ?: return false
         when (rec.action) {
             // 上一首/下一首：视频播放中优先切视频（同目录循环），否则切音乐

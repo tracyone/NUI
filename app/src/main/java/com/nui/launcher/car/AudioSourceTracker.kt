@@ -32,6 +32,9 @@ object AudioSourceTracker {
     const val LAS_BT_AUDIO = 5
     const val LAS_CARLIFE_MEDIA = 8
 
+    /** 车机固件自带 QQ 音乐包名（/vendor/app/HumaxQQMusic/HumaxQQMusic.apk） */
+    const val BUILTIN_QQ_MUSIC_PACKAGE = "com.humaxdigital.automotive.qqmusic"
+
     /** 原厂 Settings.Global 中记录最后使用的媒体 App 模式 */
     private const val LAST_MEDIA_MODE_KEY = "android.extension.car.LAST_MEDIA_MODE"
     const val ONLINE_MODE_QQ_MUSIC = 10
@@ -73,6 +76,10 @@ object AudioSourceTracker {
 
     /** 是否是“我的音乐”之外的可记录主音频源 */
     fun isExternal(source: Int?): Boolean = source != null && source in MEDIA_SOURCES && source != LAS_USB
+
+    /** 当前主音频源是否为车机自带 QQ 音乐（在线音乐源 LAS=4 且 LAST_MEDIA_MODE=10） */
+    fun isBuiltInQqMusic(): Boolean =
+        current == LAS_ONLINEMUSIC && onlineMode == ONLINE_MODE_QQ_MUSIC
 
     fun label(source: Int, onlineMode: Int = this.onlineMode): String = when (source) {
         LAS_RADIO_FM -> "FM 收音机"
