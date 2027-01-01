@@ -541,6 +541,7 @@ object CarStateVoice {
             startupGraceUntil = SystemClock.elapsedRealtime() + 1500L
 
             // 先读当前值做基线，避免把启动时已有状态播报出来
+            val wasReverseGear = reverseGear
             val seedGearRaw = readInt(pm, PROP_GEAR_SELECTION, 0) ?: readInt(pm, PROP_CURRENT_GEAR, 0)
             lastGearRaw = seedGearRaw
             lastGear = decodeGear(seedGearRaw)
@@ -608,6 +609,15 @@ object CarStateVoice {
             started = true
             tts = NuiTts(app).also { it.warmUp() }
             Log.i(TAG, "档位/车门/AutoHold 语音监听已启动")
+            // 启动时基线已经是 R 档（或重连后 R 状态变化）也要通知桌面同步关键场景保护
+            if (reverseGear != wasReverseGear) {
+                val seededGear = lastGear
+                val cb = gearChangeListener
+                if (seededGear != null && cb != null) {
+                    runCatching { cb(seededGear) }
+                        .onFailure { Log.w(TAG, "档位基线联动回调失败：${it.message}") }
+                }
+            }
             true
         } catch (t: Throwable) {
             Log.w(TAG, "启动失败：${t.message}")

@@ -6,6 +6,8 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import com.nui.launcher.car.CarStateVoice
+import com.nui.launcher.car.CarTurnCamera
 import com.nui.launcher.map.MapHost
 import com.nui.launcher.nav.NavHost
 
@@ -40,7 +42,22 @@ object AutoReturn {
     private var guardUntil = 0L
     private var doneFired = false
     private var startTask: Runnable? = null
+    private var deadlineMs = 0L
+    private var pausedForCritical = false
+    private var pausedRemainingMs = -1L
+    private var pausedGuardRemainingMs = -1L
     private var onDone: (() -> Unit)? = null
+
+    /** 倒车 R 档 / 转向辅助摄像头属于关键驾驶场景：期间禁止 AutoReturn 自动回到桌面。 */
+    private fun isCriticalSceneActive(): Boolean = runCatching {
+        CarStateVoice.isReverseGear() ||
+            CarTurnCamera.currentSignal() != CarTurnCamera.NONE
+    }.getOrDefault(false)
+
+    /** 由 MainActivity 在 R 档/转向摄像头状态变化时同步：暂停或按剩余时间恢复自动返回。 */
+    fun syncSensitiveState() {
+        if (isCriticalSceneActive()) pauseForCriticalScene() else resumeFromCriticalScene()
+    }
 
     /** NUI 是否处于前台（由 MainActivity.onResume / onPause 更新）。
      *  默认 false：无障碍兜底等无桌面 Activity 的进程场景下，不能假设 NUI 已在前台，
@@ -82,6 +99,13 @@ object AutoReturn {
         this.onDone = onDone
         val task = Runnable {
             if (!active || activeToken != token) return@Runnable
+            if (isCriticalSceneActive()) {
+                pausedForCritical = true
+                pausedRemainingMs = 0L
+                deadlineMs = 0L
+                Log.i(TAG, "关键场景生效（倒车R/转向摄像头）：到点暂停自动返回桌面，等待场景结束")
+                return@Runnable
+            }
             backStarted = true
             if (sawHostPause && hostResumed) {
                 // NUI 离开过又在返回时刻前已经回到前台（用户手动返回/外部 App 秒退）：
@@ -95,8 +119,61 @@ object AutoReturn {
             handler.postDelayed(tick, TICK_MS)
         }
         startTask = task
-        handler.postDelayed(task, delayMs.coerceAtLeast(0L))
+        val delay = delayMs.coerceAtLeast(0L)
+        if (isCriticalSceneActive()) {
+            pausedForCritical = true
+            pausedRemainingMs = delay
+            deadlineMs = 0L
+            Log.i(TAG, "关键场景生效（倒车R/转向摄像头）：自动返回桌面先暂停，剩余 ${delay}ms")
+        } else {
+            deadlineMs = SystemClock.elapsedRealtime() + delay
+            handler.postDelayed(task, delay)
+        }
         return token
+    }
+
+    /** 关键场景（倒车R/转向摄像头）出现：暂停尚未发出的 HOME 倒计时或正在重试的守护。 */
+    private fun pauseForCriticalScene() {
+        if (!active || pausedForCritical) return
+        val now = SystemClock.elapsedRealtime()
+        if (!backStarted) {
+            val task = startTask ?: return
+            handler.removeCallbacks(task)
+            pausedRemainingMs = (deadlineMs - now).coerceAtLeast(0L)
+            deadlineMs = 0L
+            pausedForCritical = true
+            Log.i(TAG, "暂停自动返回桌面倒计时，剩余 ${pausedRemainingMs}ms")
+        } else {
+            handler.removeCallbacks(tick)
+            pausedGuardRemainingMs = (guardUntil - now).coerceAtLeast(0L)
+            guardUntil = 0L
+            pausedForCritical = true
+            Log.i(TAG, "暂停自动返回桌面守护，剩余 ${pausedGuardRemainingMs}ms")
+        }
+    }
+
+    /** 关键场景结束：按暂停时剩余时间继续自动返回。 */
+    private fun resumeFromCriticalScene() {
+        if (!pausedForCritical) return
+        pausedForCritical = false
+        if (!active) return
+        val now = SystemClock.elapsedRealtime()
+        if (!backStarted) {
+            val remaining = pausedRemainingMs.coerceAtLeast(0L)
+            pausedRemainingMs = -1L
+            val task = startTask ?: return
+            deadlineMs = now + remaining
+            Log.i(TAG, "恢复自动返回桌面倒计时，剩余 ${remaining}ms")
+            if (remaining > 0) handler.postDelayed(task, remaining) else handler.post(task)
+        } else {
+            val remaining = pausedGuardRemainingMs.coerceAtLeast(0L)
+            pausedGuardRemainingMs = -1L
+            guardUntil = now + remaining
+            val token = activeToken
+            Log.i(TAG, "恢复自动返回桌面守护，剩余 ${remaining}ms")
+            if (!hostResumed && now - lastBackAt >= RETRY_MS) sendBack(token, first = false)
+            handler.postDelayed(tick, TICK_MS)
+        }
     }
 
     /** 取消当前会话（不回调 onDone）。用于清理或新一轮外部启动覆盖 */
@@ -139,7 +216,11 @@ object AutoReturn {
 
     private val tick = object : Runnable {
         override fun run() {
-            if (!active || !backStarted) return
+            if (!active || !backStarted || pausedForCritical) return
+            if (isCriticalSceneActive()) {
+                pauseForCriticalScene()
+                return
+            }
             val now = SystemClock.elapsedRealtime()
             val token = activeToken
             if (now > guardUntil) {
@@ -155,6 +236,10 @@ object AutoReturn {
 
     private fun sendBack(token: Int, first: Boolean) {
         if (!active || activeToken != token) return
+        if (isCriticalSceneActive()) {
+            pauseForCriticalScene()
+            return
+        }
         val ctx = appContext ?: return
         val now = SystemClock.elapsedRealtime()
         attempts++
@@ -179,6 +264,10 @@ object AutoReturn {
         backStarted = false
         appContext = null
         forceDesktop = false
+        deadlineMs = 0L
+        pausedForCritical = false
+        pausedRemainingMs = -1L
+        pausedGuardRemainingMs = -1L
         val cb = if (!doneFired) onDone else null
         doneFired = true
         onDone = null
@@ -197,5 +286,9 @@ object AutoReturn {
         doneFired = false
         onDone = null
         guardUntil = 0L
+        deadlineMs = 0L
+        pausedForCritical = false
+        pausedRemainingMs = -1L
+        pausedGuardRemainingMs = -1L
     }
 }

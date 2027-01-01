@@ -337,6 +337,7 @@ class MainActivity : AppCompatActivity() {
     // 闲置自动进入负一屏（类似屏保）：用户无操作达设定分钟后切到负一屏
     private val autoMinusHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var autoMinusRunnable: Runnable? = null
+    private var criticalSceneActive = false
     /** Activity 是否处于 onResume 状态：用于语音设置等前台判断 */
     private var activityResumed = false
     private var page0Ready = false
@@ -1650,12 +1651,14 @@ class MainActivity : AppCompatActivity() {
         if (binding.viewPager.currentItem == 0) return
         if (navInfoHost?.isNavigating() == true) return   // 仅导航中不调度，巡航正常
         if (::videoHost.isInitialized && videoHost.isActive()) return  // 视频窗口激活中不调度
+        if (isCriticalSceneActive()) return                 // 倒车 R / 转向摄像头期间不自动翻页
         val delayMs = UiTheme.autoMinusSeconds(this) * 1_000L
         val r = Runnable {
             if (!isFinishing && !isDestroyed && UiTheme.autoMinus(this) &&
                 binding.viewPager.currentItem != 0 &&
                 navInfoHost?.isNavigating() != true &&     // 触发时再次确认未在导航
-                !(::videoHost.isInitialized && videoHost.isActive())  // 且视频已关闭
+                !(::videoHost.isInitialized && videoHost.isActive()) &&  // 且视频已关闭
+                !isCriticalSceneActive()                   // 倒车 R / 转向摄像头期间不自动翻页
             ) {
                 binding.viewPager.setCurrentItem(0, true)
             }
@@ -2377,9 +2380,9 @@ class MainActivity : AppCompatActivity() {
         // 档位联动：复用挂档语音现有档位监听回调（不新增检测）；P 档回桌面暂停媒体，R 档暂停自动启动倒计时
         com.nui.launcher.car.CarStateVoice.setGearChangeListener(this) { gear ->
             when (gear) {
-                "P" -> runOnUiThread { onGearParked(); syncAutoLaunchPause() }
-                "R" -> runOnUiThread { syncAutoLaunchPause() }
-                else -> runOnUiThread { syncAutoLaunchPause() }
+                "P" -> runOnUiThread { onGearParked(); syncAutoLaunchPause(); syncCriticalScenePause() }
+                "R" -> runOnUiThread { syncAutoLaunchPause(); syncCriticalScenePause() }
+                else -> runOnUiThread { syncAutoLaunchPause(); syncCriticalScenePause() }
             }
         }
 
@@ -2652,11 +2655,62 @@ class MainActivity : AppCompatActivity() {
         com.nui.launcher.fuel.FuelTracker.onGearParked(applicationContext)
     }
 
-    /** 自动启动倒计时是否需要暂停：倒档 R、语音助手唤醒、语音导航候选列表显示期间 */
+    /** 关键驾驶场景：倒档 R 或转向辅助摄像头显示期间，NUI 不做自动启动/自动返回/自动翻页等打扰 */
+    private fun isCriticalSceneActive(): Boolean =
+        com.nui.launcher.car.CarStateVoice.isReverseGear() || isCameraOverlayActive()
+
+    /** 自动启动倒计时是否需要暂停：倒档 R、转向盲区摄像头、语音助手唤醒、语音导航候选列表显示期间 */
     private fun shouldPauseAutoLaunch(): Boolean {
-        if (com.nui.launcher.car.CarStateVoice.isReverseGear()) return true
+        if (isCriticalSceneActive()) return true
         if (VoiceAssistBus.active) return true
         return ::navHost.isInitialized && navHost.isDestinationPickerActive()
+    }
+
+    /** R 档 / 转向摄像头进出时同步所有关键场景保护（自动返回桌面、闲置自动翻页、悬浮层） */
+    private fun syncCriticalScenePause() {
+        if (isFinishing || isDestroyed) return
+        val critical = isCriticalSceneActive()
+        if (critical == criticalSceneActive) return
+        criticalSceneActive = critical
+        AutoReturn.syncSensitiveState()
+        if (::musicHost.isInitialized) musicHost.setCameraLyricHidden(critical)
+        if (critical) {
+            autoMinusHandler.removeCallbacksAndMessages(null)
+            autoMinusRunnable = null
+            // 关键场景出现时收起可能盖住画面的 NUI 自动浮层
+            com.nui.launcher.nav.AmapRangeAlert.dismiss()
+            if (::weatherLayer.isInitialized) {
+                weatherLayer.removeCallbacks(weatherLayerFadeRunnable)
+                weatherLayer.animate().cancel()
+                weatherLayer.visibility = View.GONE
+                weatherLayer.pauseAnimation()
+            }
+            // 倒车 R 档（未处于转向摄像头右侧 1/3 布局时）：关闭所有 NUI 悬浮窗和分割条，避免盖住倒车画面
+            if (!isCameraOverlayActive()) {
+                if (::mapHost.isInitialized) {
+                    mapHost.closeFloat()
+                    mapHost.setDividerVisible(false)
+                }
+                if (::musicHost.isInitialized) musicHost.setMusicFloatVisible(false)
+            }
+            android.util.Log.i("NUI.Main", "关键场景生效（R档/转向摄像头）：暂停自动返回桌面和闲置自动翻页")
+        } else {
+            setupAutoMinusTimer()
+            // 转向摄像头/倒车场景结束：恢复桌面悬浮地图、分割条与音乐悬浮窗
+            if (activityResumed && binding.viewPager.currentItem == 1 &&
+                ::mapHost.isInitialized && !mapHost.isSuppressed()
+            ) {
+                val pickerShowing = ::navHost.isInitialized && navHost.isDestinationPickerActive()
+                if (!pickerShowing && !mapHost.isSuspendedForVoice()) {
+                    mapHost.resumeFloat()
+                    mapHost.refreshFloat()
+                    mapHost.setDividerVisible(true)
+                    syncMusicFloat()
+                }
+            }
+            android.util.Log.i("NUI.Main", "关键场景结束（R档/转向摄像头）：恢复自动返回桌面和闲置翻页调度")
+            binding.root.post { maybeShowOnboarding() }
+        }
     }
 
     /** 暂停条件变化时，同步地图/音乐自动启动倒计时（暂停保留剩余时间，条件解除后继续） */
@@ -2767,6 +2821,10 @@ class MainActivity : AppCompatActivity() {
     /** 天气动画短暂展示：显示一段时间后淡出隐藏，不常驻 */
     private fun showWeatherLayerBriefly() {
         if (!::weatherLayer.isInitialized) return
+        if (isCriticalSceneActive()) {
+            android.util.Log.i("NUI.Weather", "关键场景（R档/转向摄像头）期间跳过天气全屏动画")
+            return
+        }
         if (binding.viewPager.currentItem != 1) return
         weatherLayer.removeCallbacks(weatherLayerFadeRunnable)
         weatherLayer.animate().cancel()
@@ -3023,6 +3081,8 @@ class MainActivity : AppCompatActivity() {
         activityResumed = true
         primaryInstance = this
         AutoReturn.onHostResumed()
+        syncAutoLaunchPause()
+        syncCriticalScenePause()
         // 车机 ACC 熄火再上电不一定杀 NUI 进程：回桌面超过 5 分钟补采一次油量
         com.nui.launcher.fuel.FuelTracker.onLauncherResume(applicationContext)
         if (!com.nui.launcher.car.CarTurnCamera.isStarted()) {
@@ -3704,7 +3764,6 @@ class MainActivity : AppCompatActivity() {
                 com.nui.launcher.car.CarStateVoice.speakTurnVoice(applicationContext, turnId)
             }
         } else {
-            if (::musicHost.isInitialized) musicHost.setCameraLyricHidden(false)
             if (minusWallpaperPausedForCamera) {
                 minusWallpaperPausedForCamera = false
                 if (activityResumed && binding.viewPager.currentItem == 0 &&
@@ -3713,18 +3772,17 @@ class MainActivity : AppCompatActivity() {
                     minusVideo?.ensurePlaying()
                 }
             }
-            if (activityResumed && binding.viewPager.currentItem == 1 &&
-                ::mapHost.isInitialized && !mapHost.isSuppressed()
-            ) {
-                val pickerShowing = ::navHost.isInitialized && navHost.isDestinationPickerActive()
-                if (!pickerShowing && !mapHost.isSuspendedForVoice()) {
-                    mapHost.resumeFloat()
-                    mapHost.refreshFloat()
-                    mapHost.setDividerVisible(true)
-                    syncMusicFloat()
+            // 若此时仍处于倒车 R 档：保持悬浮层隐藏；否则由 syncCriticalScenePause 统一恢复
+            if (com.nui.launcher.car.CarStateVoice.isReverseGear()) {
+                if (::mapHost.isInitialized) {
+                    mapHost.closeFloat()
+                    mapHost.setDividerVisible(false)
                 }
+                if (::musicHost.isInitialized) musicHost.setMusicFloatVisible(false)
             }
         }
+        syncAutoLaunchPause()
+        syncCriticalScenePause()
     }
 
     /**
@@ -3947,6 +4005,7 @@ class MainActivity : AppCompatActivity() {
     /** 首次安装后弹出设置引导：权限逐项授权 + 地图/音乐 App 绑定 + 自动启动开关/时刻 */
     private fun maybeShowOnboarding() {
         if (isDestroyed || isFinishing) return
+        if (isCriticalSceneActive()) return
         if (onboardingDialog?.isShowing == true) return
         if (!OnboardingDialog.shouldShow(this)) return
         if (settingsDialog?.isShowing == true) return

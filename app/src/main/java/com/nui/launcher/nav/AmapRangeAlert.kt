@@ -107,6 +107,12 @@ object AmapRangeAlert {
         detail: String,
         onNavigateGasStation: (() -> Unit)?
     ) {
+        if (com.nui.launcher.car.CarStateVoice.isReverseGear() ||
+            com.nui.launcher.car.CarTurnCamera.currentSignal() != com.nui.launcher.car.CarTurnCamera.NONE
+        ) {
+            Log.i(TAG, "关键场景（R档/转向摄像头）期间跳过续航不足悬浮提示")
+            return
+        }
         removeOverlay()
         val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
         if (wm == null) {
