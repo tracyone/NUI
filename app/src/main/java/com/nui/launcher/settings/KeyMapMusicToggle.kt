@@ -138,6 +138,23 @@ object KeyMapMusicToggle {
         }
     }
 
+    /** 外部音源卡片按上一首/下一首前：清按键暂停态并取消 Power AV 静音，确保切歌能出声 */
+    fun prepareExternalSkip(ctx: Context) {
+        val appCtx = ctx.applicationContext
+        if (pausedByKeyMap) {
+            pausedByKeyMap = false
+            pausedVideo = false
+            pausedMusic = false
+            pausedExternal = false
+            pausedSource = null
+        }
+        if (CarAudioSourceController.isPowerKeyAudioMuted(appCtx) == true) {
+            val ok = CarAudioSourceController.setPowerKeyAudioMuted(appCtx, false)
+            Log.i(TAG, "外部音源切歌：取消 Power 键静音 ok=$ok")
+        }
+        notifyPausedChanged()
+    }
+
     fun toggle(context: Context, music: MusicHost?, video: VideoHost?) {
         val appCtx = context.applicationContext
         val source = AudioSourceTracker.current

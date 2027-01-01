@@ -4437,11 +4437,10 @@ class MainActivity : AppCompatActivity() {
         val clockReducedNeed = (clockFullNeed - savedClockDateBlockPx).coerceAtLeast(0)
 
         // 普通无导航状态（顶部还是回家/公司/收藏按钮）：记住音乐区自然高度，作为之后压缩的上限基准
-        // 非“我的音乐”卡片只占内容所需的小矩形，不能把它当作我的音乐的自然高度缓存。
+        // 非“我的音乐”卡片结构不同，不能把它的自然高度当成“我的音乐”的自然高度缓存。
         val normal = navInfoH == 0 && lightH == 0
         val externalAudio = ::musicHost.isInitialized && musicHost.isExternalAudioSource()
-        // 外部音源卡片只有 48dp 高；刚切回我的音乐时 panel.height 仍是小卡片高度，
-        // 不能把它当成我的音乐的自然高度缓存，否则会把音乐区永久压成“只有按钮”。
+        // 刚切回我的音乐时 panel.height 可能仍是外部音源卡片高度，不能照搬缓存。
         val justReturnedFromExternal = rightPanelLastExternalAudio && !externalAudio
         if (normal && !rightPanelAdaptiveActive && !externalAudio && !justReturnedFromExternal) {
             val lp = panel.layoutParams
@@ -4450,10 +4449,15 @@ class MainActivity : AppCompatActivity() {
             }
         }
         val minMusic = if (::musicHost.isInitialized) musicHost.minHeightPx() else dpPx(48)
-        val preferred = if (externalAudio) minMusic
-            else preferredMusicHeightPx.takeIf { it > 0 }
+        // 外部音源卡片在启动时可能被初始 48dp 高度带入布局，不能把这个高度当自然高度基准；
+        // 有缓存用缓存，没有缓存给足高度让卡片按完整文字+三按钮布局展示。
+        val preferred = if (externalAudio) {
+            preferredMusicHeightPx.takeIf { it > 0 } ?: dpPx(280)
+        } else {
+            preferredMusicHeightPx.takeIf { it > 0 }
                 ?: if (justReturnedFromExternal) dpPx(280) else panel.height.takeIf { it > 0 }
                 ?: dpPx(280)
+        }
 
         val availableFull = ch - topH - lightH - clockMargin - musicMargin - clockFullNeed
         val availableReduced = ch - topH - lightH - clockMargin - musicMargin - clockReducedNeed
@@ -4494,7 +4498,7 @@ class MainActivity : AppCompatActivity() {
             panel.layoutParams = panelLp
         }
         val effectiveHeight = if (constrained) targetHeight else preferred
-        if (::musicHost.isInitialized && !externalAudio) {
+        if (::musicHost.isInitialized) {
             musicHost.applyAvailableHeight(effectiveHeight)
         }
         rightPanelAdaptiveActive = constrained

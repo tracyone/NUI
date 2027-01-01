@@ -20,6 +20,8 @@ import android.widget.TextView
 import androidx.annotation.RequiresApi
 import androidx.localbroadcastmanager.content.LocalBroadcastManager
 import com.nui.launcher.BuildConfig
+import com.nui.launcher.car.AudioSourceTracker
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 通知监听器：两个作用
@@ -28,13 +30,83 @@ import com.nui.launcher.BuildConfig
  *    （android.title / android.text / android.bigPicture / android.mediaSession）
  *    通过本地广播回传给 MusicHost，作为 MediaSession 空数据时的兜底。
  */
+/** 车机原厂 OSD 通知里的“正在播放”信息（QQ音乐/听伴/收音机/蓝牙音频） */
+data class ExternalMediaSnapshot(
+    val pkg: String,
+    val rawSource: String,
+    val title: String,
+    val artist: String,
+    val updatedAt: Long,
+)
+
+/** 保存各原厂音频 App 最近一次 OSD 通知信息，供音乐区在切源后立即展示 */
+object ExternalMediaStore {
+    const val QQ_MUSIC_PACKAGE = "com.humaxdigital.automotive.qqmusic"
+    const val TINGBAN_PACKAGE = "com.humaxdigital.automotive.kaolafm"
+    const val RADIO_PACKAGE = "com.humaxdigital.automotive.radio"
+    const val BT_AUDIO_PACKAGE = "com.humaxdigital.automotive.btaudio"
+
+    val OSD_PACKAGES = setOf(QQ_MUSIC_PACKAGE, TINGBAN_PACKAGE, RADIO_PACKAGE, BT_AUDIO_PACKAGE)
+
+    private val snapshots = ConcurrentHashMap<String, ExternalMediaSnapshot>()
+
+    fun isOsdPackage(pkg: String?): Boolean = pkg != null && pkg in OSD_PACKAGES
+
+    /** 原厂通知标题里带的 App 名；收音机返回 null（由 AudioSourceTracker 提供 FM/AM 标签） */
+    fun packageLabel(pkg: String?): String? = when (pkg) {
+        QQ_MUSIC_PACKAGE -> "QQ音乐"
+        TINGBAN_PACKAGE -> "听伴"
+        BT_AUDIO_PACKAGE -> "蓝牙音乐"
+        else -> null
+    }
+
+    fun update(pkg: String, rawSource: String, title: String, artist: String) {
+        snapshots[pkg] = ExternalMediaSnapshot(
+            pkg = pkg,
+            rawSource = rawSource,
+            title = title,
+            artist = artist,
+            updatedAt = SystemClock.elapsedRealtime(),
+        )
+    }
+
+    /** 当前 LAS 音频源对应的最近一条 OSD 信息；在线音乐按 LAST_MEDIA_MODE 区分 QQ/听伴 */
+    fun snapshotFor(source: Int?, onlineMode: Int): ExternalMediaSnapshot? {
+        val pkgs = when (source) {
+            AudioSourceTracker.LAS_ONLINEMUSIC -> when (onlineMode) {
+                AudioSourceTracker.ONLINE_MODE_QQ_MUSIC -> listOf(QQ_MUSIC_PACKAGE)
+                AudioSourceTracker.ONLINE_MODE_TINGBAN -> listOf(TINGBAN_PACKAGE)
+                else -> listOf(QQ_MUSIC_PACKAGE, TINGBAN_PACKAGE)
+            }
+            AudioSourceTracker.LAS_RADIO_FM, AudioSourceTracker.LAS_RADIO_AM -> listOf(RADIO_PACKAGE)
+            AudioSourceTracker.LAS_BT_AUDIO -> listOf(BT_AUDIO_PACKAGE)
+            else -> emptyList()
+        }
+        return pkgs.mapNotNull { snapshots[it] }.maxByOrNull { it.updatedAt }
+    }
+}
+
 @RequiresApi(Build.VERSION_CODES.LOLLIPOP)
 class MusicListenerService : NotificationListenerService() {
+
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        // 服务重连时把系统里已经存在的通知补解析一遍，避免切换音频源时错过旧通知
+        runCatching { activeNotifications?.forEach { onNotificationPosted(it) } }
+    }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         sbn ?: return
         val pkg = sbn.packageName ?: return
         val notify = sbn.notification ?: return
+        val extras: Bundle = notify.extras ?: return
+
+        // 原厂 OSD 通知：QQ音乐/听伴/收音机/蓝牙音频。格式为
+        // android.title=App名或频段、android.text=歌名/节目名/频率、android.subText=歌手/主播。
+        if (ExternalMediaStore.isOsdPackage(pkg)) {
+            handleExternalOsd(pkg, sbn.id, notify, extras)
+            return
+        }
 
         // 只处理已知音乐包名或带有 MediaSession token 的通知（即系统媒体 Style）
         val notMediaStyle = notify.extras?.run {
@@ -44,7 +116,6 @@ class MusicListenerService : NotificationListenerService() {
         } != false
         if (pkg !in KNOWN_MUSIC_PKGS && notMediaStyle) return
 
-        val extras: Bundle = notify.extras ?: return
         val title = extras.getString(Notification.EXTRA_TITLE)?.toString()?.trim()
             ?: extras.getCharSequence("android.title")?.toString()?.trim()
         val artist = extras.getString(Notification.EXTRA_TEXT)?.toString()?.trim()
@@ -85,6 +156,35 @@ class MusicListenerService : NotificationListenerService() {
             artist?.let { putExtra(EXTRA_ARTIST, it) }
             cover?.let { putExtra(EXTRA_COVER, it) }
             candidate?.let { putExtra(EXTRA_LYRIC, it) }
+        }
+        LocalBroadcastManager.getInstance(this).sendBroadcast(i)
+    }
+
+    private fun handleExternalOsd(pkg: String, id: Int, notify: Notification, extras: Bundle) {
+        // 只认“正在播放信息”通知，过滤同 App 的警告/登录提示和一般 OSD
+        val isMusicInfo = when (pkg) {
+            ExternalMediaStore.QQ_MUSIC_PACKAGE,
+            ExternalMediaStore.TINGBAN_PACKAGE -> id == 1000
+            ExternalMediaStore.RADIO_PACKAGE -> id == 1001
+            ExternalMediaStore.BT_AUDIO_PACKAGE ->
+                id == 1 && notify.category == Notification.CATEGORY_SERVICE
+            else -> false
+        }
+        if (!isMusicInfo) return
+        val rawTitle = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+        val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim().orEmpty()
+        if (rawTitle.isBlank() && text.isBlank()) return
+        val contentTitle = text.ifBlank { rawTitle }
+        // 收音机通知：title=FM1/FM2/AM，text=频率；把它作为副标题展示频段
+        val artist = if (pkg == ExternalMediaStore.RADIO_PACKAGE) rawTitle else subText
+        ExternalMediaStore.update(pkg, rawTitle, contentTitle, artist)
+        if (BuildConfig.DEBUG) Log.d(TAG, "原厂OSD pkg=$pkg raw=$rawTitle title=$contentTitle artist=$artist")
+        val i = Intent(ACTION_EXTERNAL_NOTIFY).apply {
+            setPackage(packageName)
+            putExtra(EXTRA_PKG, pkg)
+            putExtra(EXTRA_TITLE, contentTitle)
+            putExtra(EXTRA_ARTIST, artist)
         }
         LocalBroadcastManager.getInstance(this).sendBroadcast(i)
     }
@@ -149,6 +249,7 @@ class MusicListenerService : NotificationListenerService() {
         private val dumpedPkgs = mutableSetOf<String>()
 
         const val ACTION_NOTIFY = "nui.music.NOTIFICATION_UPDATE"
+        const val ACTION_EXTERNAL_NOTIFY = "nui.music.EXTERNAL_NOTIFICATION_UPDATE"
         const val EXTRA_PKG = "pkg"
         const val EXTRA_TITLE = "title"
         const val EXTRA_ARTIST = "artist"

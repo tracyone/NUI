@@ -4,10 +4,12 @@ import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.util.Log
+import android.view.KeyEvent
 import com.nui.launcher.music.MusicHost
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -240,6 +242,87 @@ object CarAudioSourceController {
             true
         }.getOrElse { t ->
             Log.w(TAG, "发送 ${target.first} 控制命令 $command 失败：${t.message}")
+            false
+        }
+    }
+
+    private const val RADIO_PACKAGE = "com.humaxdigital.automotive.radio"
+    private const val RADIO_VR_RECEIVER = "com.humaxdigital.automotive.radio.receiver.VrBroadcastReceiver"
+    private const val BT_AUDIO_PACKAGE = "com.humaxdigital.automotive.btaudio"
+    private const val BT_ACTION_NEXT = "com.humaxdigital.automotive.btaudio.next"
+    private const val BT_ACTION_PREV = "com.humaxdigital.automotive.btaudio.prev"
+
+    /**
+     * 外部音源卡片的上/下一首：按当前音频源发送原厂 App 自己支持的控制指令。
+     * 在线音乐 QQ/听伴走 DuerOSReceiver；蓝牙走 btaudio 的 VR 广播；收音机走电台 VrBroadcastReceiver；
+     * 其他（如 CarPlay）兜底派发系统媒体键。
+     */
+    fun sendExternalSkip(
+        ctx: Context,
+        source: Int,
+        onlineMode: Int,
+        pkg: String?,
+        forward: Boolean,
+    ): Boolean {
+        val appCtx = ctx.applicationContext
+        val ok = when (source) {
+            AudioSourceTracker.LAS_ONLINEMUSIC -> {
+                val mode = when {
+                    onlineMode == AudioSourceTracker.ONLINE_MODE_QQ_MUSIC ||
+                        pkg == AudioSourceTracker.BUILTIN_QQ_MUSIC_PACKAGE ->
+                        AudioSourceTracker.ONLINE_MODE_QQ_MUSIC
+                    onlineMode == AudioSourceTracker.ONLINE_MODE_TINGBAN ||
+                        pkg == "com.humaxdigital.automotive.kaolafm" ->
+                        AudioSourceTracker.ONLINE_MODE_TINGBAN
+                    else -> -1
+                }
+                if (mode >= 0) sendOnlineMusicCommand(appCtx, mode, if (forward) "NEXT" else "PRE")
+                else dispatchMediaKey(appCtx, forward)
+            }
+            AudioSourceTracker.LAS_RADIO_FM, AudioSourceTracker.LAS_RADIO_AM ->
+                sendRadioSkip(appCtx, forward)
+            AudioSourceTracker.LAS_BT_AUDIO -> sendBtAudioSkip(appCtx, forward)
+            else -> dispatchMediaKey(appCtx, forward)
+        }
+        Log.i(TAG, "外部音源切歌 source=$source onlineMode=$onlineMode pkg=$pkg forward=$forward ok=$ok")
+        return ok
+    }
+
+    private fun sendRadioSkip(ctx: Context, forward: Boolean): Boolean {
+        // 原厂 VrBroadcastReceiver 读取 extra action=NEXT_RADIO/PRE_RADIO，change_option=false 避免拉起界面
+        val intent = Intent("android.intent.action.MAIN").apply {
+            component = ComponentName(RADIO_PACKAGE, RADIO_VR_RECEIVER)
+            putExtra("action", if (forward) "NEXT_RADIO" else "PRE_RADIO")
+            putExtra("change_option", false)
+            addFlags(Intent.FLAG_RECEIVER_FOREGROUND or Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
+        }
+        return runCatching { ctx.sendBroadcast(intent); true }.getOrElse { t ->
+            Log.w(TAG, "发送电台切歌失败：${t.message}")
+            false
+        }
+    }
+
+    private fun sendBtAudioSkip(ctx: Context, forward: Boolean): Boolean {
+        // BTAService 动态注册了 com.humaxdigital.automotive.btaudio.next/prev
+        val intent = Intent(if (forward) BT_ACTION_NEXT else BT_ACTION_PREV).apply {
+            setPackage(BT_AUDIO_PACKAGE)
+            addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
+        }
+        return runCatching { ctx.sendBroadcast(intent); true }.getOrElse { t ->
+            Log.w(TAG, "发送蓝牙音频切歌失败：${t.message}")
+            false
+        }
+    }
+
+    private fun dispatchMediaKey(ctx: Context, forward: Boolean): Boolean {
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+        val keyCode = if (forward) KeyEvent.KEYCODE_MEDIA_NEXT else KeyEvent.KEYCODE_MEDIA_PREVIOUS
+        return runCatching {
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+            true
+        }.getOrElse { t ->
+            Log.w(TAG, "派发媒体键失败：${t.message}")
             false
         }
     }

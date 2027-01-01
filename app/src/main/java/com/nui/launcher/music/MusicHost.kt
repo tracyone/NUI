@@ -118,6 +118,7 @@ class MusicHost(
     @Volatile private var adaptiveHeightPx = 0
     /** 经典样式当前视图引用：空间压缩时逐级隐藏歌名/歌手，最低只保留三颗控制按钮 */
     private var compactCol: LinearLayout? = null
+    private var compactSource: TextView? = null
     private var compactTitle: TextView? = null
     private var compactArtist: TextView? = null
     private var compactRow: View? = null
@@ -487,12 +488,22 @@ class MusicHost(
         }
     }
 
+    /** 原厂 OSD 通知（QQ音乐/听伴/收音机/蓝牙音频）更新：刷新外部音源卡片上的歌名/节目名 */
+    private val externalNotifyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(c: android.content.Context, i: android.content.Intent) {
+            val source = AudioSourceTracker.current
+            if (AudioSourceTracker.isExternal(source)) renderAudioSource(source!!, force = true)
+        }
+    }
+
     /** 当前正在渲染的控制器，用于注册/注销元数据回调 */
     private var currentController: MediaController? = null
     /** 音乐区当前显示的外部音频源 LAS（非“我的音乐”）；null 表示正常显示音乐 */
     private var displayedExternalSource: Int? = null
     /** 当前外部音源卡片显示的标题（在线音乐下 QQ音乐/听伴会共用 LAS=4，需要按标题判断重绘） */
     private var displayedExternalLabel: String? = null
+    /** 外部音源卡片当前展示的歌曲/节目信息 key（变化时强制重绘） */
+    private var displayedExternalMetaKey: String? = null
     /** 当前显示的是绑定自带 QQ 音乐但在非 QQ 源时的启动卡 */
     private var displayedBoundQqStart = false
     /** 外部音频源被按键/卡片按钮暂停后，同步刷新播放/暂停按钮图标 */
@@ -668,6 +679,7 @@ class MusicHost(
         renderEmpty()
         val f = IntentFilter(MusicListenerService.ACTION_NOTIFY)
         lbm.registerReceiver(notifyReceiver, f)
+        lbm.registerReceiver(externalNotifyReceiver, IntentFilter(MusicListenerService.ACTION_EXTERNAL_NOTIFY))
         // 监听媒体会话变化（从无到有/切换 App），及时触发 refresh 渲染播放面板
         try {
             val sessionListener = android.media.session.MediaSessionManager.OnActiveSessionsChangedListener { refresh() }
@@ -697,6 +709,7 @@ class MusicHost(
         }
         displayedExternalSource = null
         displayedExternalLabel = null
+        displayedExternalMetaKey = null
         displayedBoundQqStart = false
         try {
             val controllers = sessionManager.getActiveSessions(notificationListener)
@@ -903,11 +916,16 @@ class MusicHost(
         val row = compactRow ?: return
         val h = if (adaptiveHeightPx > 0) adaptiveHeightPx else container.height
         if (h <= 0) return
+        val sourceView = compactSource
+        val sourceH = if (sourceView != null && sourceView.visibility == View.VISIBLE) {
+            (sourceView.height.takeIf { it > 0 } ?: dp(18)) +
+                ((sourceView.layoutParams as? LinearLayout.LayoutParams)?.topMargin ?: 0)
+        } else 0
         val titleH = compactTitle?.takeIf { it.height > 0 }?.height ?: dp(26)
         val artistH = compactArtist?.takeIf { it.height > 0 }?.height ?: dp(21)
         val rowH = row.takeIf { it.height > 0 }?.height ?: dp(48)
-        val fullNeed = dp(36) + titleH + artistH + dp(2) + dp(6) + rowH
-        val titleNeed = dp(16) + titleH + dp(6) + rowH
+        val fullNeed = dp(36) + sourceH + titleH + artistH + dp(2) + dp(6) + rowH
+        val titleNeed = dp(16) + sourceH + titleH + dp(6) + rowH
         val level = when {
             h >= fullNeed -> 0
             h >= titleNeed -> 1
@@ -915,6 +933,7 @@ class MusicHost(
         }
         if (level == compactLevel) return
         compactLevel = level
+        compactSource?.visibility = if (level <= 1) View.VISIBLE else View.GONE
         compactTitle?.visibility = if (level <= 1) View.VISIBLE else View.GONE
         compactArtist?.visibility = if (level == 0) View.VISIBLE else View.GONE
         val padV = when (level) { 0 -> dp(18); 1 -> dp(8); else -> 0 }
@@ -931,8 +950,8 @@ class MusicHost(
     }
 
     /**
-     * 当前车机主音频源不是“我的音乐”时，音乐区域只显示音频源提示（FM/AM/QQ 音乐/蓝牙音乐/CarPlay），
-     * 同时清掉旧歌曲信息、封面背景、歌词和悬浮歌词，避免仍显示音乐相关内容。
+     * 当前车机主音频源不是“我的音乐”时，音乐区展示与“我的音乐”同款的文字+三按钮布局：
+     * 顶部显示音频源名称，中间显示通知里的歌名/节目名和歌手/主播（没有封面），底部上一首/播放暂停/下一首。
      */
     private fun renderAudioSource(
         source: Int,
@@ -941,12 +960,26 @@ class MusicHost(
         boundQqStart: Boolean = false,
     ) {
         if (uiSuspended) return
-        val label = labelOverride ?: AudioSourceTracker.label(source)
+        val meta = if (boundQqStart) null else ExternalMediaStore.snapshotFor(source, AudioSourceTracker.onlineMode)
+        val label = labelOverride
+            ?: ExternalMediaStore.packageLabel(meta?.pkg)
+            ?: AudioSourceTracker.label(source)
+        val metaTitle = meta?.title.orEmpty()
+        val metaArtist = meta?.artist.orEmpty()
+        val titleText = when {
+            boundQqStart -> "点击播放"
+            metaTitle.isNotBlank() -> metaTitle
+            else -> "正在播放"
+        }
+        val artistText = if (boundQqStart) "" else metaArtist
+        val metaKey = "${meta?.pkg.orEmpty()}|$titleText|$artistText"
         if (!force && displayedExternalSource == source && displayedExternalLabel == label &&
-            displayedBoundQqStart == boundQqStart && container.childCount > 0
+            displayedExternalMetaKey == metaKey && displayedBoundQqStart == boundQqStart &&
+            container.childCount > 0
         ) return
         displayedExternalSource = source
         displayedExternalLabel = label
+        displayedExternalMetaKey = metaKey
         displayedBoundQqStart = boundQqStart
         currentController?.unregisterCallback(metadataCallback)
         registeredControllers.remove(currentController)
@@ -966,56 +999,70 @@ class MusicHost(
         hideLyricFloat()
         onCoverChanged?.invoke(null)
         applyContainerCover()
-        compactCol = null; compactTitle = null; compactArtist = null; compactRow = null; compactRowLp = null; compactLevel = -1
+        compactCol = null; compactSource = null; compactTitle = null; compactArtist = null
+        compactRow = null; compactRowLp = null; compactLevel = -1
         container.removeAllViews()
+
         val dark = UiTheme.isDark(context)
         val fg = if (dark) 0xFFFFFFFF.toInt() else 0xFF000000.toInt()
-        val v = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
+        val sourceColor = if (dark) 0xCCFFFFFF.toInt() else 0xCC000000.toInt()
+        val col = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            // 非“我的音乐”只占内容本身所需空间：紧贴按钮/文字，不保留大块空白音乐卡区域
-            setPadding(dp(4), 0, dp(4), 0)
+            setPadding(dp(12), dp(18), dp(12), dp(18))
         }
-        val iconWrap = FrameLayout(context).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(if (dark) 0x24FFFFFF else 0x16000000)
-            }
-        }
-        iconWrap.addView(ImageView(context).apply {
-            setImageResource(R.drawable.ic_volume_on)
-            setColorFilter(fg)
-            setPadding(dp(6), dp(6), dp(6), dp(6))
-        }, FrameLayout.LayoutParams(dp(32), dp(32), Gravity.CENTER))
-        v.addView(iconWrap, LinearLayout.LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(8) })
-        v.addView(TextView(context).apply {
+        compactCol = col
+        // 音频源名称（必须保留，让用户知道当前是 QQ音乐/听伴/FM/蓝牙/CarPlay 等）
+        val sourceView = TextView(context).apply {
             text = label
+            setTextColor(sourceColor)
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            gravity = Gravity.CENTER
+        }
+        compactSource = sourceView
+        col.addView(sourceView)
+        // 歌名/节目名
+        val titleView = TextView(context).apply {
+            text = titleText
             setTextColor(fg)
             textSize = 20f
             setTypeface(null, Typeface.BOLD)
-            gravity = Gravity.CENTER_VERTICAL
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-        })
-        // 绑定自带 QQ 音乐：没有 MediaSession，但音频源卡片/启动卡需要保留上下首按钮
-        val showQqSkip = boundQqStart || (
-            source == AudioSourceTracker.LAS_ONLINEMUSIC &&
-                AudioSourceTracker.isBuiltInQqMusic() &&
-                MusicHost.isBuiltInQqBound(context)
-            )
-        if (showQqSkip) {
-            v.addView(ctrlBtn(android.R.drawable.ic_media_previous) {
-                sendBoundBuiltInQqCommand("PRE")
-            }, LinearLayout.LayoutParams(dp(44), dp(44)).apply {
-                marginStart = dp(4)
-                marginEnd = dp(2)
-            })
+            gravity = Gravity.CENTER
         }
-        // 外部音源卡片只认原厂 Power AV 静音位，避免硬件 Power 状态变化后使用过期的内存标记
+        compactTitle = titleView
+        col.addView(titleView)
+        // 歌手/主播/频段
+        val artistView = TextView(context).apply {
+            text = artistText
+            setTextColor(fg)
+            textSize = 16f
+            setTypeface(null, Typeface.BOLD)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            gravity = Gravity.CENTER
+        }
+        compactArtist = artistView
+        col.addView(artistView, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(2) })
+
+        // 控制行：上一首 / 播放暂停 / 下一首（与我的音乐经典布局一致）
         val paused = if (boundQqStart) true else {
             CarAudioSourceController.isPowerKeyAudioMuted(context)
                 ?: KeyMapMusicToggle.isPaused()
         }
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        row.addView(ctrlBtn(android.R.drawable.ic_media_previous) {
+            if (boundQqStart) sendBoundBuiltInQqCommand("PRE") else externalSkip(false)
+        }, LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginStart = dp(4); marginEnd = dp(4) })
         val pauseBtn = playBtn(
             if (paused) android.R.drawable.ic_media_play else android.R.drawable.ic_media_pause,
         ) {
@@ -1029,29 +1076,49 @@ class MusicHost(
             } else {
                 KeyMapMusicToggle.toggle(context, this@MusicHost, null)
             }
-        }.apply {
-            contentDescription = if (paused) "播放" else "暂停"
-        }
-        v.addView(pauseBtn, LinearLayout.LayoutParams(dp(48), dp(48)).apply {
-            marginStart = if (showQqSkip) dp(2) else dp(8)
-            marginEnd = if (showQqSkip) dp(2) else 0
+        }.apply { contentDescription = if (paused) "播放" else "暂停" }
+        row.addView(pauseBtn, LinearLayout.LayoutParams(dp(48), dp(48)).apply {
+            marginStart = dp(4); marginEnd = dp(4)
         })
-        if (showQqSkip) {
-            v.addView(ctrlBtn(android.R.drawable.ic_media_next) {
-                sendBoundBuiltInQqCommand("NEXT")
-            }, LinearLayout.LayoutParams(dp(44), dp(44)).apply {
-                marginStart = dp(2)
-                marginEnd = dp(4)
-            })
-        }
-        container.addView(v, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER,
-        ))
+        row.addView(ctrlBtn(android.R.drawable.ic_media_next) {
+            if (boundQqStart) sendBoundBuiltInQqCommand("NEXT") else externalSkip(true)
+        }, LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginStart = dp(4); marginEnd = dp(4) })
+        compactRow = row
+        val rowLp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(6) }
+        compactRowLp = rowLp
+        col.addView(row, rowLp)
+
+        container.addView(col)
         container.setTag(R.id.tag_lyric_view, null)
         container.setTag(R.id.tag_lyric_lines, null)
-        // 负一屏音乐区不保留旧歌曲信息，但播放/暂停按钮状态同步当前外部音源
-        onMinusMusic?.invoke("", "", null, !paused)
+        // 负一屏音乐区也同步当前节目信息与播放状态（没有封面）
+        val minusTitle = if (titleText.isBlank() || titleText == "正在播放") label else titleText
+        val minusArtist = when {
+            artistText.isNotBlank() -> "$artistText · $label"
+            else -> label
+        }
+        onMinusMusic?.invoke(minusTitle, minusArtist, null, !paused)
         emitMinusLyric("", "")
+        container.post { applyCompactAdaptive() }
+        applyCompactAdaptive()
+    }
+
+    /** 外部音源卡片上一首/下一首：控制当前音源，不切到“我的音乐” */
+    private fun externalSkip(forward: Boolean) {
+        val source = AudioSourceTracker.current ?: return
+        if (!AudioSourceTracker.isExternal(source)) return
+        val appCtx = context.applicationContext
+        KeyMapMusicToggle.prepareExternalSkip(appCtx)
+        val meta = ExternalMediaStore.snapshotFor(source, AudioSourceTracker.onlineMode)
+        CarAudioSourceController.sendExternalSkip(
+            appCtx, source, AudioSourceTracker.onlineMode, meta?.pkg, forward
+        )
+        // 原厂 App 的通知/界面更新有延迟，稍后强制刷新一次按钮与文字
+        handler.postDelayed({
+            if (AudioSourceTracker.current == source) renderAudioSource(source, force = true)
+        }, 700L)
     }
 
     /** 绑定自带 QQ 音乐时发送上下首等播放控制指令 */
@@ -1073,6 +1140,7 @@ class MusicHost(
         }
         displayedExternalSource = null
         displayedExternalLabel = null
+        displayedExternalMetaKey = null
         displayedBoundQqStart = false
         // 注销旧控制器回调，注册新控制器回调（切歌时自动刷新封面）
         currentController?.unregisterCallback(metadataCallback)
@@ -1096,6 +1164,7 @@ class MusicHost(
         )
         container.removeAllViews()
         compactCol = null
+        compactSource = null
         compactTitle = null
         compactArtist = null
         compactRow = null
@@ -1674,6 +1743,7 @@ class MusicHost(
         }
         displayedExternalSource = null
         displayedExternalLabel = null
+        displayedExternalMetaKey = null
         displayedBoundQqStart = false
         // 注销元数据回调 + 停歌词刷新 + 清缓存（真正没会话时复位）
         currentController?.unregisterCallback(metadataCallback)
@@ -1696,7 +1766,7 @@ class MusicHost(
         // 清掉上一首铺在容器上的封面背景，避免启动卡还残留旧专辑图
         onCoverChanged?.invoke(null)
         applyContainerCover()
-        compactCol = null; compactTitle = null; compactArtist = null; compactRow = null; compactRowLp = null; compactLevel = -1
+        compactCol = null; compactSource = null; compactTitle = null; compactArtist = null; compactRow = null; compactRowLp = null; compactLevel = -1
         container.removeAllViews()
         val p = UiTheme.palette(context)
         val v = LinearLayout(context).apply {
@@ -1831,6 +1901,7 @@ class MusicHost(
         currentController?.unregisterCallback(metadataCallback)
         currentController = null
         runCatching { lbm.unregisterReceiver(notifyReceiver) }
+        runCatching { lbm.unregisterReceiver(externalNotifyReceiver) }
         // 关闭音乐浮窗：Activity 销毁时不能留下孤儿浮窗
         handler.removeCallbacks(musicFloatResend)
         setMusicFloatVisible(false)
