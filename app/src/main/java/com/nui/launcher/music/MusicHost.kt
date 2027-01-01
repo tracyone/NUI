@@ -118,7 +118,7 @@ class MusicHost(
     @Volatile private var adaptiveHeightPx = 0
     /** 经典样式当前视图引用：空间压缩时逐级隐藏歌名/歌手，最低只保留三颗控制按钮 */
     private var compactCol: LinearLayout? = null
-    private var compactSource: TextView? = null
+    private var compactSource: View? = null
     private var compactTitle: TextView? = null
     private var compactArtist: TextView? = null
     private var compactRow: View? = null
@@ -916,16 +916,11 @@ class MusicHost(
         val row = compactRow ?: return
         val h = if (adaptiveHeightPx > 0) adaptiveHeightPx else container.height
         if (h <= 0) return
-        val sourceView = compactSource
-        val sourceH = if (sourceView != null && sourceView.visibility == View.VISIBLE) {
-            (sourceView.height.takeIf { it > 0 } ?: dp(18)) +
-                ((sourceView.layoutParams as? LinearLayout.LayoutParams)?.topMargin ?: 0)
-        } else 0
         val titleH = compactTitle?.takeIf { it.height > 0 }?.height ?: dp(26)
         val artistH = compactArtist?.takeIf { it.height > 0 }?.height ?: dp(21)
         val rowH = row.takeIf { it.height > 0 }?.height ?: dp(48)
-        val fullNeed = dp(36) + sourceH + titleH + artistH + dp(2) + dp(6) + rowH
-        val titleNeed = dp(16) + sourceH + titleH + dp(6) + rowH
+        val fullNeed = dp(36) + titleH + artistH + dp(2) + dp(6) + rowH
+        val titleNeed = dp(16) + titleH + dp(6) + rowH
         val level = when {
             h >= fullNeed -> 0
             h >= titleNeed -> 1
@@ -1005,25 +1000,21 @@ class MusicHost(
 
         val dark = UiTheme.isDark(context)
         val fg = if (dark) 0xFFFFFFFF.toInt() else 0xFF000000.toInt()
-        val sourceColor = if (dark) 0xCCFFFFFF.toInt() else 0xCC000000.toInt()
         val col = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setPadding(dp(12), dp(18), dp(12), dp(18))
         }
         compactCol = col
-        // 音频源名称（必须保留，让用户知道当前是 QQ音乐/听伴/FM/蓝牙/CarPlay 等）
-        val sourceView = TextView(context).apply {
-            text = label
-            setTextColor(sourceColor)
-            textSize = 13f
-            setTypeface(null, Typeface.BOLD)
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            gravity = Gravity.CENTER
+        // 音频源用图标表示，放在控制按钮旁边（不再单独占一行文字）
+        val iconRes = sourceIconRes(source, meta?.pkg)
+        val sourceIcon = ImageView(context).apply {
+            setImageResource(iconRes)
+            contentDescription = label
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            if (iconRes != R.drawable.ic_carplay_original) setColorFilter(fg)
         }
-        compactSource = sourceView
-        col.addView(sourceView)
+        compactSource = sourceIcon
         // 歌名/节目名
         val titleView = TextView(context).apply {
             text = titleText
@@ -1060,6 +1051,9 @@ class MusicHost(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }
+        row.addView(sourceIcon, LinearLayout.LayoutParams(dp(26), dp(26)).apply {
+            marginEnd = dp(6)
+        })
         row.addView(ctrlBtn(android.R.drawable.ic_media_previous) {
             if (boundQqStart) sendBoundBuiltInQqCommand("PRE") else externalSkip(false)
         }, LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginStart = dp(4); marginEnd = dp(4) })
@@ -1103,6 +1097,19 @@ class MusicHost(
         emitMinusLyric("", "")
         container.post { applyCompactAdaptive() }
         applyCompactAdaptive()
+    }
+
+    /** 外部音源图标：QQ/在线音乐=音符，听伴=主播麦克风，FM/AM=收音机，蓝牙=蓝牙，CarPlay=原图标 */
+    private fun sourceIconRes(source: Int, pkg: String?): Int = when {
+        pkg == ExternalMediaStore.BT_AUDIO_PACKAGE || source == AudioSourceTracker.LAS_BT_AUDIO ->
+            R.drawable.ic_audio_source_bluetooth
+        pkg == ExternalMediaStore.RADIO_PACKAGE ||
+            source == AudioSourceTracker.LAS_RADIO_FM || source == AudioSourceTracker.LAS_RADIO_AM ->
+            R.drawable.ic_audio_source_radio
+        pkg == ExternalMediaStore.TINGBAN_PACKAGE -> R.drawable.ic_audio_source_podcast
+        pkg == ExternalMediaStore.QQ_MUSIC_PACKAGE -> R.drawable.ic_audio_source_music
+        source == AudioSourceTracker.LAS_CARLIFE_MEDIA -> R.drawable.ic_carplay_original
+        else -> R.drawable.ic_audio_source_music
     }
 
     /** 外部音源卡片上一首/下一首：控制当前音源，不切到“我的音乐” */
