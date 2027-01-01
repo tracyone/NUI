@@ -43,13 +43,13 @@ import org.json.JSONObject
  *   - EXIT_NAME_INFO / EXIT_DIRECTION_INFO：高速出口
  *   - CUR_SPEED / LIMITED_SPEED：当前速度 / 限速
  *   - ROAD_TYPE / SAPA_DIST_AUTO / SAPA_NAME / SAPA_NUM：服务区（仅高速）
- * - 60073：红绿灯数据（巡航模式 lightsData 多方向，取第一个=最近的显示）
+ * - 60073：红绿灯数据（导航模式单路口 + 巡航模式多方向）
  *
  * 显示策略：
  * - 导航中（ICON≠0 或 STATE=8）：显示导航卡（终点+全程 / 电子眼 / 出口 / 速度 / 服务区）
  * - 巡航中（ICON=0 且 STATE=24）：显示巡航卡（当前速度大字 / 最近测速 / 最近红绿灯）
  * - 超速检测：巡航下 CUR_SPEED > LIMITED_SPEED 时语音提醒 + 速度变红
- * - 变灯提醒：由 TrafficLightMonitor 负责（速度≤20km/h 时红灯倒计时≤3s 语音提醒）
+ * - 变灯提醒：导航/巡航共用（车速 <25km/h、倒计时 1~7s 语音提醒；巡航显示灯条，导航只播报）
  */
 class NavInfoHost(
     private val context: Context,
@@ -876,8 +876,9 @@ class NavInfoHost(
 
     /** 解析 60073 红绿灯广播：新版高德按 (size, index) 逐条下发，需聚合成一组后渲染 */
     private fun handleTrafficLight(intent: Intent) {
-        // 60073 红绿灯是巡航专属广播：高德发它说明正在巡航。若巡航检测（46/ICON=0）
-        // 因版本差异失败，收到有效红绿灯数据仍进入巡航显示，避免"有数据不显示"
+        // 巡航：收到 60073 说明正在巡航；若巡航检测（46/ICON=0）因版本差异失败，
+        // 收到有效红绿灯数据仍进入巡航显示，避免"有数据不显示"。
+        // 导航：60073 只用于共用语音提醒，不渲染巡航灯条、不切换模式、不重置导航看门狗。
         val lights = intent.getStringExtra("lightsData")
             ?: intent.getStringExtra("LIGHTS_DATA")
         // 新版高德不再发 lightsData(JSON 数组)，改用单独字段：trafficLightStatus/dir/
@@ -891,7 +892,7 @@ class NavInfoHost(
                 JSONArray(lights)
             } catch (e: Exception) {
                 Log.w(TAG, "解析 lightsData 失败: ${e.message}")
-                if (mode != Mode.NAVI) hideLights()
+                hideLights()
                 return
             }
         } else {
@@ -900,7 +901,7 @@ class NavInfoHost(
             // 必须按 (size, index) 聚合成一组再渲染，否则永远只显示最后一个。
             val status = extraInt(intent, "trafficLightStatus", -1)
             if (status == -1) {
-                if (mode != Mode.NAVI) hideLights()
+                hideLights()
                 return
             }
             val dir = extraInt(intent, "dir", 2)
@@ -959,20 +960,17 @@ class NavInfoHost(
                 arr
             }
         }
-        if (mode == Mode.NAVI || array.length() == 0) {
-            if (mode != Mode.NAVI) hideLights()
-            return
-        }
-        if (mode != Mode.CRUISE) setMode(Mode.CRUISE)
-        resetDataWatchdog()
-        val nowMs = SystemClock.elapsedRealtime()
         if (array.length() == 0) {
             // 高德当前路段无灯数据（常见）：立即隐藏，避免残留上一组灯
             hideLights()
             return
         }
-        // 只由灯条渲染（桌面巡航卡不再显示同一组灯，避免上下重复）
-        refs.forEach { r ->
+        val inNavi = mode == Mode.NAVI
+        if (!inNavi && mode != Mode.CRUISE) setMode(Mode.CRUISE)
+        if (!inNavi) resetDataWatchdog()
+        val nowMs = SystemClock.elapsedRealtime()
+        // 只由灯条渲染（导航模式不显示巡航灯条，只保留语音提醒）
+        if (!inNavi) refs.forEach { r ->
             // 负一屏 ref 的 root 就是 cruiseLight 容器本身（findViewById 找不到自身），
             // 桌面页 lightBar 才有独立的子 cruiseLight；这里做兜底，避免负一屏灯渲染不到。
             val box = r.cruiseLight ?: (r.root as? LinearLayout)?.takeIf { r.compactLights } ?: return@forEach
@@ -1057,7 +1055,8 @@ class NavInfoHost(
                 cueDone = true
                 lastCueAt = nowMs
                 tts?.speak("注意${prefix}即将变灯")
-                Log.i(TAG, "红绿灯提醒(巡航): 注意${prefix}即将变灯 ${sec}秒 速度=${curSpeed}")
+                val modeLabel = if (inNavi) "导航" else "巡航"
+                Log.i(TAG, "红绿灯提醒($modeLabel): 注意${prefix}即将变灯 ${sec}秒 速度=${curSpeed}")
             }
         }
         // 无有效灯：保持当前状态，等断流超时或下一个有效帧再重置
