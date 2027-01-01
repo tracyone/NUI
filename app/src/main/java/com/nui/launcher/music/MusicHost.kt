@@ -1007,7 +1007,8 @@ class MusicHost(
         }
         compactCol = col
         // 音频源用图标表示，放在控制按钮旁边（不再单独占一行文字）
-        val iconRes = sourceIconRes(source, meta?.pkg)
+        // 绑定自带 QQ 的启动卡始终显示音符图标，不受在线音乐旧 mode（例如上次是听伴）影响
+        val iconRes = if (boundQqStart) R.drawable.ic_audio_source_music else sourceIconRes(source, meta?.pkg)
         val sourceIcon = ImageView(context).apply {
             setImageResource(iconRes)
             contentDescription = label
@@ -1108,6 +1109,10 @@ class MusicHost(
             R.drawable.ic_audio_source_radio
         pkg == ExternalMediaStore.TINGBAN_PACKAGE -> R.drawable.ic_audio_source_podcast
         pkg == ExternalMediaStore.QQ_MUSIC_PACKAGE -> R.drawable.ic_audio_source_music
+        // 没有通知快照时按当前在线音乐 App（LAST_MEDIA_MODE）兜底，听伴仍显示主播麦克风图标
+        source == AudioSourceTracker.LAS_ONLINEMUSIC &&
+            AudioSourceTracker.onlineMode == AudioSourceTracker.ONLINE_MODE_TINGBAN ->
+            R.drawable.ic_audio_source_podcast
         source == AudioSourceTracker.LAS_CARLIFE_MEDIA -> R.drawable.ic_carplay_original
         else -> R.drawable.ic_audio_source_music
     }

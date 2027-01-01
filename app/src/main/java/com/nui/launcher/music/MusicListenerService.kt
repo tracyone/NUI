@@ -70,13 +70,22 @@ object ExternalMediaStore {
         )
     }
 
+    /** 原厂播放信息通知被移除时清掉对应快照，避免之后切回该音源仍显示过期歌名/电台 */
+    fun remove(pkg: String): Boolean = snapshots.remove(pkg) != null
+
+    /** 通知监听重连时清空旧快照，再按系统当前通知重新解析，防止监听断开期间的通知残留 */
+    fun clear() {
+        snapshots.clear()
+    }
+
     /** 当前 LAS 音频源对应的最近一条 OSD 信息；在线音乐按 LAST_MEDIA_MODE 区分 QQ/听伴 */
     fun snapshotFor(source: Int?, onlineMode: Int): ExternalMediaSnapshot? {
         val pkgs = when (source) {
             AudioSourceTracker.LAS_ONLINEMUSIC -> when (onlineMode) {
                 AudioSourceTracker.ONLINE_MODE_QQ_MUSIC -> listOf(QQ_MUSIC_PACKAGE)
                 AudioSourceTracker.ONLINE_MODE_TINGBAN -> listOf(TINGBAN_PACKAGE)
-                else -> listOf(QQ_MUSIC_PACKAGE, TINGBAN_PACKAGE)
+                // 在线 App 尚未识别时不能跨 QQ/听伴取快照，否则会显示另一个 App 的歌名和标签
+                else -> emptyList()
             }
             AudioSourceTracker.LAS_RADIO_FM, AudioSourceTracker.LAS_RADIO_AM -> listOf(RADIO_PACKAGE)
             AudioSourceTracker.LAS_BT_AUDIO -> listOf(BT_AUDIO_PACKAGE)
@@ -91,8 +100,10 @@ class MusicListenerService : NotificationListenerService() {
 
     override fun onListenerConnected() {
         super.onListenerConnected()
-        // 服务重连时把系统里已经存在的通知补解析一遍，避免切换音频源时错过旧通知
+        // 通知监听重连后以系统当前通知为准：先清空旧快照，再补解析已有通知，避免残留过期信息
+        ExternalMediaStore.clear()
         runCatching { activeNotifications?.forEach { onNotificationPosted(it) } }
+        notifyExternalChanged(null)
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
@@ -160,17 +171,18 @@ class MusicListenerService : NotificationListenerService() {
         LocalBroadcastManager.getInstance(this).sendBroadcast(i)
     }
 
+    /** 只认“正在播放信息”通知，过滤同 App 的警告/登录提示和一般 OSD */
+    private fun isOsdMusicInfo(pkg: String, id: Int, notify: Notification?): Boolean = when (pkg) {
+        ExternalMediaStore.QQ_MUSIC_PACKAGE,
+        ExternalMediaStore.TINGBAN_PACKAGE -> id == 1000
+        ExternalMediaStore.RADIO_PACKAGE -> id == 1001
+        ExternalMediaStore.BT_AUDIO_PACKAGE ->
+            id == 1 && notify?.category == Notification.CATEGORY_SERVICE
+        else -> false
+    }
+
     private fun handleExternalOsd(pkg: String, id: Int, notify: Notification, extras: Bundle) {
-        // 只认“正在播放信息”通知，过滤同 App 的警告/登录提示和一般 OSD
-        val isMusicInfo = when (pkg) {
-            ExternalMediaStore.QQ_MUSIC_PACKAGE,
-            ExternalMediaStore.TINGBAN_PACKAGE -> id == 1000
-            ExternalMediaStore.RADIO_PACKAGE -> id == 1001
-            ExternalMediaStore.BT_AUDIO_PACKAGE ->
-                id == 1 && notify.category == Notification.CATEGORY_SERVICE
-            else -> false
-        }
-        if (!isMusicInfo) return
+        if (!isOsdMusicInfo(pkg, id, notify)) return
         val rawTitle = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
         val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
         val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim().orEmpty()
@@ -180,16 +192,31 @@ class MusicListenerService : NotificationListenerService() {
         val artist = if (pkg == ExternalMediaStore.RADIO_PACKAGE) rawTitle else subText
         ExternalMediaStore.update(pkg, rawTitle, contentTitle, artist)
         if (BuildConfig.DEBUG) Log.d(TAG, "原厂OSD pkg=$pkg raw=$rawTitle title=$contentTitle artist=$artist")
+        notifyExternalChanged(pkg, contentTitle, artist)
+    }
+
+    private fun notifyExternalChanged(pkg: String?, title: String? = null, artist: String? = null) {
         val i = Intent(ACTION_EXTERNAL_NOTIFY).apply {
             setPackage(packageName)
-            putExtra(EXTRA_PKG, pkg)
-            putExtra(EXTRA_TITLE, contentTitle)
-            putExtra(EXTRA_ARTIST, artist)
+            pkg?.let { putExtra(EXTRA_PKG, it) }
+            title?.let { putExtra(EXTRA_TITLE, it) }
+            artist?.let { putExtra(EXTRA_ARTIST, it) }
         }
         LocalBroadcastManager.getInstance(this).sendBroadcast(i)
     }
 
-    override fun onNotificationRemoved(sbn: StatusBarNotification?) { }
+    override fun onNotificationRemoved(sbn: StatusBarNotification?) {
+        sbn ?: return
+        val pkg = sbn.packageName ?: return
+        if (!ExternalMediaStore.isOsdPackage(pkg)) return
+        if (!isOsdMusicInfo(pkg, sbn.id, sbn.notification)) return
+        // 同 id 通知被替换时系统也可能回调 removed；只要当前仍存在同包同 id 通知就不清快照
+        val stillActive = runCatching {
+            activeNotifications?.any { it.packageName == pkg && it.id == sbn.id } == true
+        }.getOrDefault(false)
+        if (stillActive) return
+        if (ExternalMediaStore.remove(pkg)) notifyExternalChanged(pkg)
+    }
 
     /** 在 extras 里扫一遍，找带 LRC 时间戳的文本（App 可能放在自定义 key 里） */
     private fun findLrcInExtras(extras: Bundle): String? {
