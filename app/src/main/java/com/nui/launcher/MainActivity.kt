@@ -44,7 +44,10 @@ import com.nui.launcher.weather.WeatherVoice
 import kotlin.concurrent.thread
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import com.nui.launcher.map.MapApps
+import com.nui.launcher.map.MapBinding
 import com.nui.launcher.map.MapPickerDialog
+import com.nui.launcher.map.MapSource
 import com.nui.launcher.map.MapSources
 import com.nui.launcher.music.MusicHost
 import com.nui.launcher.nav.NavHost
@@ -114,7 +117,13 @@ class MainActivity : AppCompatActivity() {
 
     /** 桌面天气动画每次展示时长（毫秒），展示结束后淡出隐藏 */
     private val weatherLayerShowMs = 20_000L
-    private val mapSources by lazy { MapSources.build(this) }
+    private var mapSourcesCache: List<MapSource>? = null
+    private val mapSources: List<MapSource>
+        get() = mapSourcesCache ?: MapSources.build(this).also { mapSourcesCache = it }
+
+    /** 选择器/设置页打开时重新扫描已安装地图，用户新装或改包高德后无需重启 NUI。 */
+    private fun refreshMapSources(): List<MapSource> =
+        MapSources.build(this).also { mapSourcesCache = it }
 
     /**
      * 本实例已应用的地图昼夜状态（实例级去重）。
@@ -2243,11 +2252,11 @@ class MainActivity : AppCompatActivity() {
         return super.dispatchTouchEvent(ev)
     }
 
-    /** 启动高德车机（负一屏导航快捷入口） */
+    /** 启动当前绑定的地图应用（负一屏导航快捷入口） */
     private fun launchAmap() {
+        val pkg = MapBinding.navigationPackage(this) ?: return
         runCatching {
-            val i = packageManager.getLaunchIntentForPackage("com.autonavi.amapauto")
-            if (i != null) { i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); startActivity(i) }
+            MapApps.resolveLaunchIntent(this, pkg)?.let { startActivity(it) }
         }
     }
 
@@ -3694,7 +3703,7 @@ class MainActivity : AppCompatActivity() {
             if (::musicHost.isInitialized) musicHost.setMusicFloatVisible(false)
             MapPickerDialog.show(
                 context = this,
-                sources = mapSources,
+                sources = refreshMapSources(),
                 currentId = mapHost.currentId,
                 onPick = { source ->
                     // 自动启动地图由“启动桌面后自动启动地图”开关控制；关闭时只切换绑定不拉走前台
@@ -4021,7 +4030,7 @@ class MainActivity : AppCompatActivity() {
             if (::mapHost.isInitialized) {
                 MapPickerDialog.show(
                     context = this,
-                    sources = mapSources,
+                    sources = refreshMapSources(),
                     currentId = mapHost.currentId,
                     onPick = { source ->
                         mapHost.select(source, autoLaunch = false)
@@ -4269,7 +4278,7 @@ class MainActivity : AppCompatActivity() {
         if (::musicHost.isInitialized) musicHost.setMusicFloatVisible(false)
         MapPickerDialog.show(
             context = this,
-            sources = mapSources,
+            sources = refreshMapSources(),
             currentId = mapHost.currentId,
             onPick = { source ->
                 // 自动启动地图由“启动桌面后自动启动地图”开关控制；关闭时只切换绑定不拉走前台
@@ -4310,6 +4319,11 @@ class MainActivity : AppCompatActivity() {
                 syncMusicFloat()
             }
         }
+        navHost.onSelectMapPackage = { pkg ->
+            refreshMapSources().firstOrNull { it.packageName == pkg }?.let { src ->
+                mapHost.select(src, autoLaunch = false)
+            }
+        }
         navHost.start()
         // 导航信息显示：导航中右上角按钮区切换为导航卡（转向/距离/时间/道路/速度）
         navInfoHost = com.nui.launcher.nav.NavInfoHost(
@@ -4331,17 +4345,23 @@ class MainActivity : AppCompatActivity() {
      *  旧引用失效，须在 bindDesktop 每次重建时重新绑定 */
     private fun bindNavFavoriteClick() {
         desktopBtnNavFavorite?.setOnClickListener {
+            val pkg = MapBinding.navigationPackage(this)
+            if (pkg == null) {
+                NuiToast.show(this, "请先绑定地图应用", android.widget.Toast.LENGTH_SHORT)
+                return@setOnClickListener
+            }
             val intent = android.content.Intent(
                 android.content.Intent.ACTION_VIEW,
                 android.net.Uri.parse("androidauto://openFavorite?sourceApplication=nui")
-            ).apply { setPackage("com.autonavi.amapauto") }
+            ).apply { setPackage(pkg) }
             runCatching { startActivity(intent) }
                 .onSuccess {
                     // 打开收藏夹后自动回桌面（带防高德冷启动抢回的重试守护）
                     AutoReturn.schedule(this, 4000L, forceDesktop = true)
                 }
                 .onFailure {
-                    NuiToast.show(this, "未找到高德地图", android.widget.Toast.LENGTH_SHORT)
+                    val name = MapApps.label(this, pkg) ?: pkg
+                    NuiToast.show(this, "无法打开 $name 收藏夹", android.widget.Toast.LENGTH_SHORT)
                 }
         }
     }

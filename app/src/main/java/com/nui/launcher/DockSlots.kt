@@ -3,6 +3,7 @@ package com.nui.launcher
 import android.content.Context
 import android.content.Intent
 import com.nui.launcher.fuel.FuelShortcut
+import com.nui.launcher.map.MapApps
 
 /**
  * Dock 槽位组装：
@@ -34,7 +35,7 @@ object DockSlots {
 
     private fun pkgToModel(context: Context, pkg: String): AppModel? {
         val pm = context.packageManager
-        val launch = pm.getLaunchIntentForPackage(pkg) ?: return null
+        val launch = MapApps.resolveLaunchIntent(context, pkg) ?: return null
         val label = runCatching {
             pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
         }.getOrDefault(pkg)

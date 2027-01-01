@@ -1,6 +1,5 @@
 package com.nui.launcher.voice
 
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -11,6 +10,8 @@ import android.widget.Toast
 import com.nui.launcher.AutoReturn
 import com.nui.launcher.NuiToast
 import com.nui.launcher.car.CarProps
+import com.nui.launcher.map.MapApps
+import com.nui.launcher.map.MapBinding
 import com.nui.launcher.nav.AmapKeywordNav
 import com.nui.launcher.nav.NavHost
 
@@ -28,12 +29,6 @@ object VoiceCommandFallback {
     private const val PREFS = "nui_nav"
     private const val KEY_HOME = "home"
     private const val KEY_COMPANY = "company"
-    private const val KEY_APP = "nav_app"
-    private const val APP_AMAP = "com.autonavi.amapauto"
-    private const val APP_BAIDU = "com.baidu.BaiduMap"
-    private const val ACTION_RECV = "AUTONAVI_STANDARD_BROADCAST_RECV"
-    private const val AMAP_AUTO_RECEIVER =
-        "com.autonavi.amapauto.adapter.internal.AmapAutoBroadcastReceiver"
     private const val KEY_TYPE_NAVI_PLAN = 10007
     private const val AMAP_PREPARE_MS = 3000L
     private const val AMAP_RETURN_MS = 12000L
@@ -80,8 +75,8 @@ object VoiceCommandFallback {
             NuiToast.show(ctx, "未安装导航地图", Toast.LENGTH_LONG)
             return
         }
-        if (app == APP_BAIDU) {
-            launchPackage(ctx, APP_BAIDU)
+        if (MapApps.family(ctx, app) != MapApps.Family.AMAP) {
+            launchPackage(ctx, app)
             return
         }
         val target = loadTarget(ctx, if (dest == "home") KEY_HOME else KEY_COMPANY)
@@ -90,18 +85,19 @@ object VoiceCommandFallback {
             return
         }
         val uri = "androidauto://navi2SpecialDest?sourceApplication=NUI&dest=$dest"
-        if (startUri(ctx, uri, APP_AMAP, withCategory = true)) {
+        if (startUri(ctx, uri, app, withCategory = true)) {
             NuiToast.show(ctx, "已发起$label", Toast.LENGTH_SHORT)
             returnToDesktop(ctx, 4000L)
             return
         }
-        launchPackage(ctx, APP_AMAP)
+        launchPackage(ctx, app)
         handler.postDelayed({
-            if (startUri(ctx, uri, APP_AMAP, withCategory = true)) {
+            if (startUri(ctx, uri, app, withCategory = true)) {
                 NuiToast.show(ctx, "已发起$label", Toast.LENGTH_SHORT)
                 returnToDesktop(ctx, 4000L)
             } else {
-                NuiToast.show(ctx, "导航失败，请在高德中手动发起", Toast.LENGTH_LONG)
+                val name = MapApps.label(ctx, app) ?: "地图"
+                NuiToast.show(ctx, "导航失败，请在${name}中手动发起", Toast.LENGTH_LONG)
             }
         }, AMAP_PREPARE_MS)
     }
@@ -115,9 +111,9 @@ object VoiceCommandFallback {
             NuiToast.show(ctx, "未安装导航地图", Toast.LENGTH_LONG)
             return
         }
-        if (app == APP_BAIDU) {
+        if (MapApps.family(ctx, app) == MapApps.Family.BAIDU) {
             val uri = "baidumap://map/place/search?query=${Uri.encode(kw)}&src=com.nui.launcher"
-            if (!startUri(ctx, uri, APP_BAIDU)) launchPackage(ctx, APP_BAIDU)
+            if (!startUri(ctx, uri, app)) launchPackage(ctx, app)
             return
         }
         val nav = amapNav ?: AmapKeywordNav(
@@ -130,22 +126,21 @@ object VoiceCommandFallback {
             onFailed = { name ->
                 NuiToast.show(ctx, "没能确认「$name」导航是否开始，请在导航中查看", Toast.LENGTH_LONG)
             },
-            launchMapUi = { launchPackage(ctx, APP_AMAP) },
+            launchMapUi = { preferredMap(ctx).takeIf { it.isNotBlank() }?.let { launchPackage(ctx, it) } },
         ).also { amapNav = it }
         nav.navigate(kw)
     }
 
     /** 有坐标：拉起高德预热后发 10007；等不到 STATE=8 也按倒计时结束回桌面 */
     private fun planAmap(ctx: Context, name: String, lat: Double, lon: Double) {
-        if (!installed(ctx, APP_AMAP)) {
-            NuiToast.show(ctx, "未安装高德地图", Toast.LENGTH_LONG)
+        val app = preferredMap(ctx)
+        if (!installed(ctx, app)) {
+            NuiToast.show(ctx, "未绑定地图应用", Toast.LENGTH_LONG)
             return
         }
-        launchPackage(ctx, APP_AMAP)
+        launchPackage(ctx, app)
         handler.postDelayed({
-            val i = Intent(ACTION_RECV).apply {
-                component = ComponentName(APP_AMAP, AMAP_AUTO_RECEIVER)
-                setPackage(APP_AMAP)
+            val i = MapApps.amapBroadcastIntent(ctx, app, MapApps.ACTION_AMAP_RECV)?.apply {
                 putExtra("KEY_TYPE", KEY_TYPE_NAVI_PLAN)
                 putExtra("EXTRA_DNAME", name)
                 putExtra("EXTRA_DLAT", lat)
@@ -157,9 +152,11 @@ object VoiceCommandFallback {
                 putExtra("SOURCE_APP", "NUI")
                 addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
             }
-            runCatching { ctx.sendBroadcast(i) }
-                .onFailure { Log.w(TAG, "发送 10007 失败: ${it.message}") }
-            Log.i(TAG, "路线规划导航(10007): $name")
+            if (i != null) {
+                runCatching { ctx.sendBroadcast(i) }
+                    .onFailure { Log.w(TAG, "发送 10007 失败: ${it.message}") }
+            }
+            Log.i(TAG, "路线规划导航(10007): $name -> $app")
             NuiToast.show(ctx, "导航至$name", Toast.LENGTH_SHORT)
             returnToDesktop(ctx, AMAP_RETURN_MS)
         }, AMAP_PREPARE_MS)
@@ -167,17 +164,10 @@ object VoiceCommandFallback {
 
     // ---------------- 工具 ----------------
 
-    private fun preferredMap(ctx: Context): String {
-        val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        return p.getString(KEY_APP, null) ?: when {
-            installed(ctx, APP_AMAP) -> APP_AMAP
-            installed(ctx, APP_BAIDU) -> APP_BAIDU
-            else -> APP_AMAP
-        }
-    }
+    private fun preferredMap(ctx: Context): String =
+        MapBinding.navigationPackage(ctx) ?: ""
 
-    private fun installed(ctx: Context, pkg: String): Boolean =
-        runCatching { ctx.packageManager.getPackageInfo(pkg, 0); true }.getOrDefault(false)
+    private fun installed(ctx: Context, pkg: String): Boolean = MapApps.isInstalled(ctx, pkg)
 
     /** 存储格式：label\nlat\nlon（与 NavHost 一致） */
     private fun loadTarget(ctx: Context, key: String): Triple<String, Double, Double>? {
@@ -204,17 +194,9 @@ object VoiceCommandFallback {
 
     private fun launchPackage(ctx: Context, pkg: String) {
         AutoReturn.onUserLaunchedExternal()
-        if (pkg == APP_AMAP) {
-            val fill = Intent().apply {
-                component = ComponentName(pkg, "com.autonavi.auto.remote.fill.UsbFillActivity")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            if (runCatching { ctx.startActivity(fill) }.isSuccess) return
+        if (pkg.isBlank() || !MapApps.launch(ctx, pkg)) {
+            Log.w(TAG, "启动绑定地图失败: $pkg")
         }
-        val i = ctx.packageManager.getLaunchIntentForPackage(pkg)?.apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        } ?: return
-        runCatching { ctx.startActivity(i) }
     }
 
     /** 用 HOME intent 把 NUI 带回桌面页，并强制切 page0；由 AutoReturn 守护重试 */

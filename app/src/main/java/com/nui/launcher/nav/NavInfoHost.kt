@@ -19,6 +19,8 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import com.nui.launcher.BuildConfig
 import com.nui.launcher.car.CarPlaySession
+import com.nui.launcher.map.MapApps
+import com.nui.launcher.map.MapBinding
 import com.nui.launcher.R
 import com.nui.launcher.voice.NuiTts
 import org.json.JSONArray
@@ -336,70 +338,52 @@ class NavInfoHost(
         }
     }
 
-    /** 高德巡航播报临时静音：10047 EXTRA_CASUAL_MUTE（进巡航静音，退巡航/导航恢复）。
-     *  对齐实测用法（CSDN/am 命令）：显式指定 AmapAutoBroadcastReceiver、只带 EXTRA_CASUAL_MUTE；
-     * 部分高德版本 receiver 类名可能不同，隐式 action 版本兜底双发（静音幂等，重复无害）。 */
+    /** 发往当前绑定地图的高德协议广播（绑定包名 + 动态解析出的 Receiver，不写死包名/类名）。 */
+    private fun boundAmapIntent(): Intent? {
+        val pkg = MapBinding.navigationPackage(context) ?: return null
+        if (MapApps.family(context, pkg) != MapApps.Family.AMAP) return null
+        return MapApps.amapBroadcastIntent(context, pkg, ACTION_RECV)
+    }
+
+    /** 高德巡航播报临时静音：10047 EXTRA_CASUAL_MUTE（进巡航静音，退巡航/导航恢复）。 */
     private fun setAmapCruiseMute(mute: Boolean) {
         val v = if (mute) 1 else 0
-        val intents = listOf(
-            Intent().apply {
-                setClassName("com.autonavi.amapauto", "com.autonavi.amapauto.adapter.internal.AmapAutoBroadcastReceiver")
-                action = ACTION_RECV
-                putExtra("KEY_TYPE", 10047)
-                putExtra("EXTRA_CASUAL_MUTE", v)
-                putExtra("SOURCE_APP", context.packageName)
-            },
-            Intent(ACTION_RECV).apply {
-                putExtra("KEY_TYPE", 10047)
-                putExtra("EXTRA_CASUAL_MUTE", v)
-                putExtra("SOURCE_APP", context.packageName)
-            },
-        )
-        intents.forEach { q -> runCatching { context.sendBroadcast(q) } }
-        Log.i(TAG, if (mute) "高德巡航播报临时静音(10047 显式+隐式)" else "高德巡航播报恢复(10047 显式+隐式)")
+        val q = boundAmapIntent() ?: return
+        q.putExtra("KEY_TYPE", 10047)
+        q.putExtra("EXTRA_CASUAL_MUTE", v)
+        q.putExtra("SOURCE_APP", context.packageName)
+        runCatching { context.sendBroadcast(q) }
+        Log.i(TAG, if (mute) "绑定地图巡航播报临时静音(10047)" else "绑定地图巡航播报恢复(10047)")
     }
 
     /** SYSTEM 模式随系统深浅主动设置高德外观：1=白天（浅色），2=夜间（深色）。
-     *  对齐高德车机版协议：显式指定 AmapAutoBroadcastReceiver + 隐式 action 兜底双发。
      *  高德 9.5 已实测：收到后立即切换地图配色，并可能回发 10019 EXTRA_STATE=37/38。 */
     fun setAmapDayNightMode(mode: Int) {
-        val intents = listOf(
-            Intent().apply {
-                setClassName("com.autonavi.amapauto", "com.autonavi.amapauto.adapter.internal.AmapAutoBroadcastReceiver")
-                action = ACTION_RECV
-                putExtra("KEY_TYPE", KEY_TYPE_DAY_NIGHT_MODE)
-                putExtra(EXTRA_DAY_NIGHT_MODE, mode)
-                putExtra("SOURCE_APP", context.packageName)
-            },
-            Intent(ACTION_RECV).apply {
-                putExtra("KEY_TYPE", KEY_TYPE_DAY_NIGHT_MODE)
-                putExtra(EXTRA_DAY_NIGHT_MODE, mode)
-                putExtra("SOURCE_APP", context.packageName)
-            },
-        )
-        intents.forEach { q -> runCatching { context.sendBroadcast(q) } }
-        Log.i(TAG, "已向高德下发昼夜外观(10048 mode=$mode 显式+隐式)")
+        val q = boundAmapIntent() ?: return
+        q.putExtra("KEY_TYPE", KEY_TYPE_DAY_NIGHT_MODE)
+        q.putExtra(EXTRA_DAY_NIGHT_MODE, mode)
+        q.putExtra("SOURCE_APP", context.packageName)
+        runCatching { context.sendBroadcast(q) }
+        Log.i(TAG, "已向绑定地图下发昼夜外观(10048 mode=$mode)")
     }
 
     /** 主动查询导航状态：12404 EXTRA_REQUEST_AUTO_STATE=1 → 高德回 10019 STATE=8/9 */
     fun queryNavState() {
-        val q = Intent(ACTION_RECV).apply {
-            putExtra("KEY_TYPE", 12404)
-            putExtra("EXTRA_REQUEST_AUTO_STATE", 1)
-            putExtra("SOURCE_APP", context.packageName)
-        }
+        val q = boundAmapIntent() ?: return
+        q.putExtra("KEY_TYPE", 12404)
+        q.putExtra("EXTRA_REQUEST_AUTO_STATE", 1)
+        q.putExtra("SOURCE_APP", context.packageName)
         runCatching { context.sendBroadcast(q) }
             .onSuccess { Log.i(TAG, "已主动查询导航状态(12404)") }
     }
 
     /** 主动查询昼夜模式：13030 → 高德回 10019 EXTRA_STATE=37/38 */
     fun queryDayNight() {
-        val q = Intent(ACTION_RECV).apply {
-            putExtra("KEY_TYPE", 13030)
-            putExtra("SOURCE_APP", context.packageName)
-        }
+        val q = boundAmapIntent() ?: return
+        q.putExtra("KEY_TYPE", 13030)
+        q.putExtra("SOURCE_APP", context.packageName)
         runCatching { context.sendBroadcast(q) }
-            .onSuccess { Log.i(TAG, "已向高德查询昼夜模式(13030)") }
+            .onSuccess { Log.i(TAG, "已向绑定地图查询昼夜模式(13030)") }
     }
 
     /** 外观切换时调用：导航卡背景是深蓝黑实色卡片，内部文字固定白色/浅蓝，不随外观 */

@@ -1,11 +1,12 @@
 package com.nui.launcher.nav
 
 import android.content.BroadcastReceiver
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.util.Log
+import com.nui.launcher.map.MapApps
+import com.nui.launcher.map.MapBinding
 import com.nui.launcher.voice.VoiceAssistBus
 import org.json.JSONArray
 
@@ -42,11 +43,8 @@ class AmapKeywordNav(
 
     companion object {
         private const val TAG = "NuiAmapKeyword"
-        private const val ACTION_RECV = "AUTONAVI_STANDARD_BROADCAST_RECV"
-        private const val ACTION_SEND = "AUTONAVI_STANDARD_BROADCAST_SEND"
-        private const val AMAP_AUTO_RECEIVER =
-            "com.autonavi.amapauto.adapter.internal.AmapAutoBroadcastReceiver"
-        const val APP_AMAP = "com.autonavi.amapauto"
+        private const val ACTION_RECV = MapApps.ACTION_AMAP_RECV
+        private const val ACTION_SEND = MapApps.ACTION_AMAP_SEND
 
         private const val KEY_TYPE_SEARCH = 10023
         private const val KEY_TYPE_SEARCH_RESULT = 10042
@@ -73,6 +71,15 @@ class AmapKeywordNav(
     }
 
     private var registeredHandler: ((Intent) -> Unit)? = null
+
+    /** 所有广播都发往用户当前绑定的地图包；Receiver 组件按该包实际声明动态查找。 */
+    private fun newBoundAmapIntent(build: Intent.() -> Unit): Intent? {
+        val pkg = MapBinding.navigationPackage(context) ?: run {
+            Log.w(TAG, "未绑定地图应用，跳过广播")
+            return null
+        }
+        return MapApps.amapBroadcastIntent(context, pkg, ACTION_RECV)?.apply(build)
+    }
 
     // 搜索会话
     private var searchId = 0
@@ -166,9 +173,7 @@ class AmapKeywordNav(
     }
 
     private fun sendSearch(kw: String) {
-        val i = Intent(ACTION_RECV).apply {
-            component = ComponentName(APP_AMAP, AMAP_AUTO_RECEIVER)
-            setPackage(APP_AMAP)
+        val i = newBoundAmapIntent {
             putExtra("KEY_TYPE", KEY_TYPE_SEARCH)
             putExtra("EXTRA_SEARCHTYPE", 0)
             putExtra("EXTRA_KEYWORD", kw)
@@ -176,19 +181,17 @@ class AmapKeywordNav(
             putExtra("EXTRA_MAXCOUNT", 10)
             putExtra("SOURCE_APP", "NUI")
             addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
-        }
+        } ?: return
         runCatching { context.sendBroadcast(i) }
             .onFailure { Log.w(TAG, "发送搜索广播失败: ${it.message}") }
     }
 
     private fun sendFavoriteQueryIfNeeded() {
         if (searchCompleted || favoritesResult != null) return
-        val i = Intent(ACTION_RECV).apply {
-            component = ComponentName(APP_AMAP, AMAP_AUTO_RECEIVER)
-            setPackage(APP_AMAP)
+        val i = newBoundAmapIntent {
             putExtra("KEY_TYPE", KEY_TYPE_FAVORITE)
             addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
-        }
+        } ?: return
         runCatching { context.sendBroadcast(i) }
             .onFailure { Log.w(TAG, "发送收藏夹查询失败: ${it.message}") }
     }
@@ -232,14 +235,12 @@ class AmapKeywordNav(
     }
 
     private fun sendQueryState() {
-        val q = Intent(ACTION_RECV).apply {
-            component = ComponentName(APP_AMAP, AMAP_AUTO_RECEIVER)
-            setPackage(APP_AMAP)
+        val q = newBoundAmapIntent {
             putExtra("KEY_TYPE", KEY_TYPE_QUERY_STATE)
             putExtra("EXTRA_REQUEST_AUTO_STATE", 1)
             putExtra("SOURCE_APP", "NUI")
             addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
-        }
+        } ?: return
         runCatching { context.sendBroadcast(q) }
     }
 
@@ -414,8 +415,9 @@ class AmapKeywordNav(
     private fun attemptPlannedNavi(token: Int) {
         val t = pendingTarget ?: return
         if (token != naviToken || naviConfirmed) return
-        if (VoiceAssistBus.currentPackage != APP_AMAP) {
-            Log.i(TAG, "拉起高德并准备路线规划: ${t.name}")
+        val boundPkg = MapBinding.navigationPackage(context)
+        if (boundPkg == null || VoiceAssistBus.currentPackage != boundPkg) {
+            Log.i(TAG, "拉起绑定地图并准备路线规划: ${t.name}")
             launchMapUi()
         }
         handler.postDelayed({
@@ -433,9 +435,7 @@ class AmapKeywordNav(
     }
 
     private fun sendNaviPlan(name: String, lat: Double, lon: Double) {
-        val i = Intent(ACTION_RECV).apply {
-            component = ComponentName(APP_AMAP, AMAP_AUTO_RECEIVER)
-            setPackage(APP_AMAP)
+        val i = newBoundAmapIntent {
             putExtra("KEY_TYPE", KEY_TYPE_NAVI_PLAN)
             putExtra("EXTRA_DNAME", name)
             putExtra("EXTRA_DLAT", lat)
@@ -447,8 +447,10 @@ class AmapKeywordNav(
             putExtra("SOURCE_APP", "NUI")
             addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
         }
-        runCatching { context.sendBroadcast(i) }
-            .onFailure { Log.w(TAG, "发送路线规划导航广播失败: ${it.message}") }
+        if (i != null) {
+            runCatching { context.sendBroadcast(i) }
+                .onFailure { Log.w(TAG, "发送路线规划导航广播失败: ${it.message}") }
+        }
         handler.postDelayed({ sendQueryState() }, 1200L)
     }
 }

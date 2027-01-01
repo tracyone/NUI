@@ -395,7 +395,8 @@ class MapHost(
             // 绑定的应用暂时不可用（例如被禁用/升级中）时只做会话内回退，
             // 不要用内置地图覆盖已保存的绑定，否则应用恢复后用户会莫名变成内置地图。
             if (savedId == null || savedSrc != null) {
-                prefs.edit { putString(KEY_SOURCE, it.id) }
+                // 绑定包名是后续悬浮/导航/广播/语音的统一来源
+                MapBinding.bind(context, it.id)
             }
             render(it)
             // 抑制前 current 可能还没准备好；渲染后补发一次 close，关掉可能残留的外部地图浮窗
@@ -414,7 +415,7 @@ class MapHost(
     }
 
     fun select(source: MapSource, autoLaunch: Boolean = false) {
-        prefs.edit { putString(KEY_SOURCE, source.id) }
+        MapBinding.bind(context, source.id)
         render(source)
         if (autoLaunch) autoLaunchWanted = true
         // 用户主动切换/选择地图：每次都会尝试启动外部地图（如高德）；倒档期间倒计时暂停，退出 R 后继续
@@ -679,8 +680,13 @@ class MapHost(
         }
         v.addView(hint)
         v.setOnClickListener {
-            source.launchIntent?.let {
-                runCatching { context.startActivity(it) }.onFailure {
+            val launch = source.launchIntent ?: source.packageName?.let {
+                MapApps.resolveLaunchIntent(context, it)
+            }
+            if (launch == null) {
+                NuiToast.show(context, "${source.label} 没有可用启动入口", Toast.LENGTH_SHORT)
+            } else {
+                runCatching { context.startActivity(launch) }.onFailure {
                     NuiToast.show(context, "无法启动 ${source.label}", Toast.LENGTH_SHORT)
                 }
             }
@@ -873,8 +879,13 @@ class MapHost(
         floatBroadcastShown = false
         cancelQueuedShow()
         val closeAction = current?.floatCloseAction ?: return
-        // 关闭广播每次都发：NUI 进程重启后自身状态已重置，但高德浮窗可能仍在，必须能关掉
-        runCatching { context.sendBroadcast(Intent(closeAction)) }
+        val targetPkg = current?.packageName ?: MapBinding.boundPackage(context)
+        // 关闭广播每次都发：NUI 进程重启后自身状态已重置，但高德浮窗可能仍在，必须能关掉。
+        // 只发给当前绑定的地图包，避免误关其它监听同一 action 的 App（如绑定的音乐浮窗）。
+        runCatching {
+            val closeIntent = Intent(closeAction).apply { targetPkg?.let { setPackage(it) } }
+            context.sendBroadcast(closeIntent)
+        }
     }
 
     private fun cancelQueuedShow() {
@@ -2026,12 +2037,6 @@ class MapHost(
         const val EXTRA_AUTO_BACK = "nui_auto_back"
 
         /** 从 prefs 直接读取当前绑定的外部地图应用包名（不需要 MapHost 实例初始化，首次渲染即可用） */
-        fun currentMapPackage(context: Context): String? {
-            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            val id = prefs.getString(KEY_SOURCE, null) ?: return null
-            if (id == "builtin_osm") return null
-            // 外部地图应用的 id 就是包名，验证是否已安装
-            return if (context.packageManager.getLaunchIntentForPackage(id) != null) id else null
-        }
+        fun currentMapPackage(context: Context): String? = MapBinding.boundPackage(context)
     }
 }

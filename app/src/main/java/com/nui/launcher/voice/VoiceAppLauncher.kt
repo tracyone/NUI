@@ -7,6 +7,9 @@ import android.os.Looper
 import android.util.Log
 import android.widget.Toast
 import com.nui.launcher.NuiToast
+import com.nui.launcher.map.MapApps
+import com.nui.launcher.map.MapBinding
+import com.nui.launcher.map.MapSources
 
 /**
  * 语音「打开XX」的应用匹配与启动。
@@ -40,13 +43,58 @@ object VoiceAppLauncher {
             var target: Pair<String, String>? = null // label to pkg
             val keys = VoiceAppAliases.matchKeys(query)
             val normQuery = VoiceAppAliases.normalize(query)
-            VoiceAppAliases.candidatesFor(normQuery)
-                .firstOrNull { installed(it) }?.let { pkg ->
-                    val label = launchers[pkg]?.let {
-                        runCatching { it.loadLabel(pm).toString() }.getOrNull()
-                    } ?: query
-                    target = label to pkg
-                }
+
+            // ⓪ 地图应用动态匹配：不写死包名，按已安装地图的显示名 + 协议能力 + 当前绑定优先。
+            fun resolveMapTarget(): Pair<String, String>? {
+                val q = normQuery
+                val looksLikeMapQuery = q == "地图" || q == "导航" || q.contains("地图") ||
+                    q == "高德" || q == "百度" || q == "腾讯" ||
+                    q.startsWith("高德") || q.startsWith("百度") || q.startsWith("腾讯") ||
+                    q.startsWith("谷歌") || q.startsWith("google")
+                if (!looksLikeMapQuery) return null
+                val sources = MapSources.build(app).filter { !it.packageName.isNullOrBlank() }
+                if (sources.isEmpty()) return null
+                val boundMapPkg = MapBinding.boundPackage(app)
+                return sources.mapNotNull { src ->
+                    val pkg = src.packageName!!
+                    val label = src.label
+                    var score = keys.maxOfOrNull { matchScore(it, label) } ?: 0
+                    if (q.contains("高德") && MapApps.isAmapCompatible(app, pkg)) score = maxOf(score, 900)
+                    if (q.contains("百度") && MapApps.isBaiduCompatible(app, pkg)) score = maxOf(score, 900)
+                    if (q.contains("腾讯") && VoiceAppAliases.normalize(label).contains("腾讯")) {
+                        score = maxOf(score, 900)
+                    }
+                    if (q.contains("谷歌") || q.contains("google")) {
+                        val l = VoiceAppAliases.normalize(label)
+                        if (l.contains("谷歌") || l.contains("google")) score = maxOf(score, 900)
+                    }
+                    if (q == "地图" || q == "导航") {
+                        score = when {
+                            pkg == boundMapPkg -> maxOf(score, 950)
+                            score == 0 && MapApps.isAmapCompatible(app, pkg) -> 500
+                            score == 0 -> 100
+                            else -> score
+                        }
+                    }
+                    if (pkg == boundMapPkg && score > 0) score += 50
+                    if (score <= 0) null else Triple(score, label, pkg)
+                }.sortedWith(
+                    compareByDescending<Triple<Int, String, String>> { it.first }
+                        .thenBy { it.second.length }
+                        .thenBy { it.third }
+                ).firstOrNull()?.let { it.second to it.third }
+            }
+            target = resolveMapTarget()
+
+            if (target == null) {
+                VoiceAppAliases.candidatesFor(normQuery)
+                    .firstOrNull { installed(it) }?.let { pkg ->
+                        val label = launchers[pkg]?.let {
+                            runCatching { it.loadLabel(pm).toString() }.getOrNull()
+                        } ?: query
+                        target = label to pkg
+                    }
+            }
             // ② 显示名匹配（归一化后：忽略大小写/空格/标点，剥掉"车机版"等后缀）
             if (target == null) {
                 val best = launchers.values.mapNotNull { ri ->
@@ -68,17 +116,12 @@ object VoiceAppLauncher {
                     return@post
                 }
                 val pkg = chosen.second
-                // 打开顺序：LAUNCHER 入口优先 → 高德车机版兜底走 UsbFillActivity
-                var intent = pm.getLaunchIntentForPackage(pkg)
-                if (intent == null && pkg == "com.autonavi.amapauto") {
-                    intent = Intent().apply {
-                        component = android.content.ComponentName(
-                            pkg, "com.autonavi.auto.remote.fill.UsbFillActivity"
-                        )
-                    }
-                }
-                if (intent == null && pkg == "com.android.settings") {
-                    intent = Intent(android.provider.Settings.ACTION_SETTINGS)
+                // 打开顺序：动态解析启动入口（LAUNCHER / 导出主入口 / 地图 URI 入口）
+                var intent = if (pkg == "com.android.settings") {
+                    pm.getLaunchIntentForPackage(pkg)
+                        ?: Intent(android.provider.Settings.ACTION_SETTINGS)
+                } else {
+                    MapApps.resolveLaunchIntent(app, pkg)
                 }
                 if (intent == null) {
                     // 车机包常见：没有 LAUNCHER 入口，但有 MAIN activity。取该包里第一个 MAIN。

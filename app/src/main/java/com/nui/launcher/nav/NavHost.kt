@@ -4,7 +4,6 @@ import com.nui.launcher.AutoReturn
 import com.nui.launcher.NuiToast
 
 import android.app.AlertDialog
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -18,6 +17,9 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.edit
 import com.nui.launcher.R
+import com.nui.launcher.map.MapApps
+import com.nui.launcher.map.MapBinding
+import com.nui.launcher.map.MapSources
 import com.nui.launcher.voice.NuiTts
 import com.nui.launcher.voice.VoiceAssistBus
 
@@ -46,6 +48,8 @@ class NavHost(
     /** 弹出对话框前隐藏悬浮地图，关闭后恢复（由外部注入，与 MusicHost 同模式） */
     var onHideFloat: (() -> Unit)? = null
     var onShowFloat: (() -> Unit)? = null
+    /** 导航侧切换地图后通知桌面同步悬浮地图绑定（由 MainActivity 注入） */
+    var onSelectMapPackage: ((String) -> Unit)? = null
     /** 语音导航候选流程占用状态变化（开始搜索/显示弹窗/选中或取消） */
     var onPickerActiveChanged: ((Boolean) -> Unit)? = null
     /** 候选地点已选中、即将发起导航（用于取消地图自动启动倒计时，避免导航中被拉回桌面） */
@@ -99,7 +103,7 @@ class NavHost(
             onFailed = { kw ->
                 NuiToast.show(context, "没能确认「$kw」导航是否开始，请在导航中查看", Toast.LENGTH_LONG)
             },
-            launchMapUi = { launchApp(APP_AMAP) },
+            launchMapUi = { preferredApp().takeIf { it.isNotBlank() }?.let { launchApp(it) } },
         )
     }
 
@@ -165,7 +169,10 @@ class NavHost(
     }
 
     /** 当前绑定的地图是否走本地候选地点界面（非百度地图）。 */
-    fun willShowKeywordPicker(): Boolean = preferredApp() != APP_BAIDU
+    fun willShowKeywordPicker(): Boolean {
+        val app = preferredApp()
+        return app.isBlank() || MapApps.family(context, app) != MapApps.Family.BAIDU
+    }
 
     /**
      * 关键词导航（语音指令「导航到XX」使用）。
@@ -184,15 +191,15 @@ class NavHost(
             NuiToast.show(context, "未安装 ${mapAppName(app)}", Toast.LENGTH_LONG)
             return
         }
-        if (app == APP_BAIDU) {
+        if (MapApps.family(context, app) == MapApps.Family.BAIDU) {
             val uri = "baidumap://map/place/search?query=${Uri.encode(kw)}&src=com.nui.launcher"
             val i = Intent(Intent.ACTION_VIEW, Uri.parse(uri))
-                .setPackage(APP_BAIDU)
+                .setPackage(app)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             if (runCatching { context.startActivity(i) }.isSuccess) {
                 NuiToast.show(context, "正在搜索 $kw", Toast.LENGTH_SHORT)
             } else {
-                launchApp(APP_BAIDU)
+                launchApp(app)
             }
             return
         }
@@ -378,10 +385,9 @@ class NavHost(
     /** 发送 10007 直接导航广播（高德车机版 AmapAuto 标准协议，真机验证成功）。
      *  参数名严格按官方文档：EXTRA_DLAT/EXTRA_DLON/EXTRA_DNAME/EXTRA_DEV/EXTRA_M/ENTRY_LAT/ENTRY_LON。
      *  返回 true 表示广播投递成功。 */
-    private fun sendNaviBroadcast(t: NavTarget): Boolean {
-        val intent = Intent(ACTION_RECV).apply {
-            component = ComponentName(APP_AMAP, AMAP_AUTO_RECEIVER)
-            setPackage(APP_AMAP)
+    private fun sendNaviBroadcast(t: NavTarget, pkg: String = preferredApp()): Boolean {
+        val intent = MapApps.amapBroadcastIntent(context, pkg, ACTION_RECV) ?: return false
+        intent.apply {
             putExtra("KEY_TYPE", KEY_TYPE_NAVI)           // 10007
             putExtra("EXTRA_DNAME", t.label)             // 终点名称
             putExtra("EXTRA_DLAT", t.lat)                 // 终点纬度 (double)
@@ -401,16 +407,17 @@ class NavHost(
      *  需加 CATEGORY_DEFAULT，否则高德不响应。百度不支持，直接打开主界面。 */
     private fun naviSpecial(dest: String) {
         val app = preferredApp()
-        if (!installedApp(app)) {
+        if (app.isBlank() || !installedApp(app)) {
             NuiToast.show(context, "未安装 ${mapAppName(app)}", Toast.LENGTH_LONG)
             return
         }
-        if (app == APP_BAIDU) { launchApp(APP_BAIDU); return }
+        val family = MapApps.family(context, app)
+        if (family != MapApps.Family.AMAP) { launchApp(app); return }
 
         val label = if (dest == DEST_HOME) "回家" else "去公司"
         val uri = "androidauto://navi2SpecialDest?sourceApplication=NUI&dest=$dest"
         val i = Intent(Intent.ACTION_VIEW, Uri.parse(uri)).apply {
-            setPackage(APP_AMAP)
+            setPackage(app)
             addCategory(Intent.CATEGORY_DEFAULT)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
@@ -418,8 +425,8 @@ class NavHost(
             NuiToast.show(context, "已发起$label", Toast.LENGTH_SHORT)
             returnToNui(4000L)
         } else {
-            // 兜底：启动高德后再试一次，成功后同样返回 NUI
-            launchApp(APP_AMAP)
+            // 兜底：启动绑定地图后再试一次，成功后同样返回 NUI
+            launchApp(app)
             handler.postDelayed({
                 if (runCatching { context.startActivity(i) }.isSuccess) {
                     NuiToast.show(context, "已发起$label", Toast.LENGTH_SHORT)
@@ -427,10 +434,10 @@ class NavHost(
                 } else {
                     val mapUri = "androidauto://rootmap?sourceApplication=NUI"
                     val mapI = Intent(Intent.ACTION_VIEW, Uri.parse(mapUri))
-                        .setPackage(APP_AMAP)
+                        .setPackage(app)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     runCatching { context.startActivity(mapI) }
-                    NuiToast.show(context, "${label}失败，请在高德中手动发起", Toast.LENGTH_LONG)
+                    NuiToast.show(context, "${label}失败，请在${mapAppName(app)}中手动发起", Toast.LENGTH_LONG)
                 }
             }, 3000L)
         }
@@ -455,31 +462,32 @@ class NavHost(
     /** 坐标导航：高德首选 10007 广播（真机验证成功），URI 方式在车机版上无效仅作兜底。百度用 URI。 */
     private fun startNavigation(t: NavTarget) {
         val app = preferredApp()
-        if (!installedApp(app)) {
+        if (app.isBlank() || !installedApp(app)) {
             NuiToast.show(context, "未安装 ${mapAppName(app)}，长按按钮可切换", Toast.LENGTH_LONG)
             return
         }
-        when (app) {
-            APP_AMAP -> startAmapNav(t)
-            APP_BAIDU -> {
+        when (MapApps.family(context, app)) {
+            MapApps.Family.AMAP -> startAmapNav(t, app)
+            MapApps.Family.BAIDU -> {
                 val uri = "baidumap://map/direction?destination=${t.lat},${t.lon}" +
                     "&destination_name=${Uri.encode(t.label)}&coord_type=gcj02&mode=driving&src=com.nui.launcher"
                 val i = Intent(Intent.ACTION_VIEW, Uri.parse(uri))
-                    .setPackage(APP_BAIDU)
+                    .setPackage(app)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 runCatching { context.startActivity(i) }
                     .onFailure { launchApp(app) }
             }
+            MapApps.Family.OTHER -> launchApp(app)
         }
     }
 
     /** 高德车机版坐标导航：10007 广播为主（真机验证成功→路线规划+5s倒计时自动导航），
      *  发起后延迟返回 NUI 恢复浮窗。URI 方式仅兜底。 */
-    private fun startAmapNav(t: NavTarget) {
-        // 首选：10007 直接导航广播（需高德在前台，先启动预热）
-        launchApp(APP_AMAP)
+    private fun startAmapNav(t: NavTarget, pkg: String = preferredApp()) {
+        // 首选：10007 直接导航广播（需地图在前台，先启动预热）
+        launchApp(pkg)
         handler.postDelayed({
-            if (sendNaviBroadcast(t)) {
+            if (sendNaviBroadcast(t, pkg)) {
                 NuiToast.show(context, "导航至${t.label}", Toast.LENGTH_SHORT)
                 returnToNui(5000L)
             } else {
@@ -487,7 +495,7 @@ class NavHost(
                 val naviUri = "androidauto://navi?sourceApplication=NUI" +
                     "&lat=${t.lat}&lon=${t.lon}&poiname=${Uri.encode(t.label)}&dev=0"
                 val naviIntent = Intent(Intent.ACTION_VIEW, Uri.parse(naviUri))
-                    .setPackage(APP_AMAP)
+                    .setPackage(pkg)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 if (runCatching { context.startActivity(naviIntent) }.isSuccess) {
                     NuiToast.show(context, "导航至${t.label}", Toast.LENGTH_SHORT)
@@ -499,7 +507,7 @@ class NavHost(
                 val routeUri = "androidauto://route?sourceApplication=NUI" +
                     "&dlat=${t.lat}&dlon=${t.lon}&dname=${Uri.encode(t.label)}&dev=0&m=0"
                 val routeIntent = Intent(Intent.ACTION_VIEW, Uri.parse(routeUri))
-                    .setPackage(APP_AMAP)
+                    .setPackage(pkg)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 if (runCatching { context.startActivity(routeIntent) }.isSuccess) {
                     NuiToast.show(context, "导航至${t.label}", Toast.LENGTH_SHORT)
@@ -510,47 +518,23 @@ class NavHost(
                 // 兜底③：rootmap 打开主图
                 val mapUri = "androidauto://rootmap?sourceApplication=NUI"
                 val mapI = Intent(Intent.ACTION_VIEW, Uri.parse(mapUri))
-                    .setPackage(APP_AMAP)
+                    .setPackage(pkg)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 runCatching { context.startActivity(mapI) }
-                NuiToast.show(context, "导航失败，请在高德中手动发起", Toast.LENGTH_LONG)
+                NuiToast.show(context, "导航失败，请在${mapAppName(pkg)}中手动发起", Toast.LENGTH_LONG)
             }
         }, 3000L)
     }
 
     private fun launchApp(pkg: String) {
-        if (pkg == APP_AMAP) {
-            // 高德车机版：优先用 UsbFillActivity（官方推荐启动入口，第三方调用更可靠）
-            val fillI = Intent().apply {
-                component = ComponentName(pkg, "com.autonavi.auto.remote.fill.UsbFillActivity")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            if (runCatching { context.startActivity(fillI) }.isSuccess) return
-        }
-        val i = context.packageManager.getLaunchIntentForPackage(pkg) ?: run {
+        if (pkg.isBlank() || !MapApps.launch(context, pkg)) {
             NuiToast.show(context, "无法启动 ${mapAppName(pkg)}", Toast.LENGTH_SHORT)
-            return
         }
-        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        runCatching { context.startActivity(i) }
-            .onFailure { NuiToast.show(context, "无法启动 ${mapAppName(pkg)}", Toast.LENGTH_SHORT) }
     }
 
-    private fun installedApp(pkg: String): Boolean =
-        runCatching { context.packageManager.getPackageInfo(pkg, 0); true }.getOrDefault(false)
+    private fun installedApp(pkg: String): Boolean = MapApps.isInstalled(context, pkg)
 
-    private fun preferredApp(): String {
-        var app = prefs.getString(KEY_APP, null)
-        if (app == null) {
-            app = when {
-                installedApp(APP_AMAP) -> APP_AMAP
-                installedApp(APP_BAIDU) -> APP_BAIDU
-                else -> APP_AMAP
-            }
-            prefs.edit { putString(KEY_APP, app) }
-        }
-        return app
-    }
+    private fun preferredApp(): String = MapBinding.navigationPackage(context) ?: ""
 
     /** 长按菜单：设置/清除直达坐标、切换地图。 */
     private fun editTarget(b: NavBtn, current: NavTarget) {
@@ -607,7 +591,7 @@ class NavHost(
         onHideFloat?.invoke()
         val d = AlertDialog.Builder(context)
             .setTitle("设置直达坐标")
-            .setMessage("设好后点击按钮将用坐标直达导航；留空清除则改用高德一键回家/去公司")
+            .setMessage("设好后点击按钮将用坐标直达导航；留空清除则改用绑定地图一键回家/去公司")
             .setView(wrap)
             .setPositiveButton("保存") { _, _ ->
                 val name = etName.text.toString().trim().ifEmpty { current.label }
@@ -628,30 +612,31 @@ class NavHost(
     }
 
     private fun showAppPicker() {
-        val apps = mutableListOf<String>()
-        if (installedApp(APP_AMAP)) apps.add(APP_AMAP)
-        if (installedApp(APP_BAIDU)) apps.add(APP_BAIDU)
-        if (apps.isEmpty()) {
-            NuiToast.show(context, "未安装高德或百度地图", Toast.LENGTH_LONG)
+        val sources = MapSources.build(context).filter { !it.packageName.isNullOrBlank() }
+        if (sources.isEmpty()) {
+            NuiToast.show(context, "未安装地图应用", Toast.LENGTH_LONG)
             return
         }
-        val labels = apps.map { mapAppName(it) }.toTypedArray()
+        val counts = sources.groupingBy { it.label }.eachCount()
+        val labels = sources.map { src ->
+            if ((counts[src.label] ?: 0) > 1) "${src.label} (${src.packageName})" else src.label
+        }.toTypedArray()
         onHideFloat?.invoke()
         val d = AlertDialog.Builder(context)
             .setTitle("导航地图")
             .setItems(labels) { _, which ->
-                prefs.edit { putString(KEY_APP, apps[which]) }
+                val pkg = sources[which].packageName ?: return@setItems
+                // 统一绑定：悬浮地图、导航、广播、语音都跟随这里选择的包名
+                MapBinding.bindPackage(context, pkg)
+                onSelectMapPackage?.invoke(pkg)
                 NuiToast.show(context, "已切换为 ${labels[which]}", Toast.LENGTH_SHORT)
             }.create()
         d.setOnDismissListener { onShowFloat?.invoke() }
         d.show()
     }
 
-    private fun mapAppName(pkg: String) = when (pkg) {
-        APP_AMAP -> "高德地图"
-        APP_BAIDU -> "百度地图"
-        else -> pkg
-    }
+    private fun mapAppName(pkg: String): String =
+        if (pkg.isBlank()) "地图" else (MapApps.label(context, pkg) ?: pkg)
 
     private data class NavTarget(val label: String, val lat: Double, val lon: Double)
 
@@ -665,19 +650,14 @@ class NavHost(
         private const val PREFS = "nui_nav"
         private const val KEY_HOME = "home"
         private const val KEY_COMPANY = "company"
-        private const val KEY_APP = "nav_app"
-        const val APP_AMAP = "com.autonavi.amapauto"
-        const val APP_BAIDU = "com.baidu.BaiduMap"
         // 高德车机版标准广播协议
-        private const val ACTION_RECV = "AUTONAVI_STANDARD_BROADCAST_RECV"
-        private const val AMAP_AUTO_RECEIVER =
-            "com.autonavi.amapauto.adapter.internal.AmapAutoBroadcastReceiver"
+        private const val ACTION_RECV = MapApps.ACTION_AMAP_RECV
         // 10007 = 直接导航（传入终点坐标+名称，真机验证成功：进入路线规划+5s倒计时自动开始导航）
         private const val KEY_TYPE_NAVI = 10007
         // 10010 = 结束导航（高德车机版官方控制接口，真机/测试验证成功）
         private const val KEY_TYPE_NAVI_STOP = 10010
         // navi2SpecialDest 正确参数：dest=home（回家）/ dest=crop（去公司）
-        // 真机验证成功：am start -a VIEW -d "androidauto://navi2SpecialDest?sourceApplication=NUI&dest=home" -p com.autonavi.amapauto
+        // 真机验证成功：am start -a VIEW -d "androidauto://navi2SpecialDest?sourceApplication=NUI&dest=home" -p <绑定的地图包名>
         private const val DEST_HOME = "home"
         private const val DEST_COMPANY = "crop"
         // 旧 destType 参数已弃用（0~10 全指向同一终点）
@@ -690,17 +670,21 @@ class NavHost(
          * 桌面 Activity 不在（导航中停在高德）时，语音兜底路径也直接调用这里。
          */
         fun stopNavigation(context: Context, showToast: Boolean = true): Boolean {
-            val installed = runCatching {
-                context.packageManager.getPackageInfo(APP_AMAP, 0)
-                true
-            }.getOrDefault(false)
-            if (!installed) {
-                if (showToast) NuiToast.show(context, "未安装高德地图", Toast.LENGTH_LONG)
+            val pkg = MapBinding.navigationPackage(context)
+            if (pkg == null) {
+                if (showToast) NuiToast.show(context, "未绑定地图应用", Toast.LENGTH_LONG)
                 return false
             }
-            val intent = Intent(ACTION_RECV).apply {
-                component = ComponentName(APP_AMAP, AMAP_AUTO_RECEIVER)
-                setPackage(APP_AMAP)
+            if (MapApps.family(context, pkg) != MapApps.Family.AMAP) {
+                if (showToast) NuiToast.show(context, "当前地图不支持结束导航", Toast.LENGTH_LONG)
+                return false
+            }
+            val intent = MapApps.amapBroadcastIntent(context, pkg, ACTION_RECV)
+            if (intent == null) {
+                if (showToast) NuiToast.show(context, "结束导航失败", Toast.LENGTH_LONG)
+                return false
+            }
+            intent.apply {
                 putExtra("KEY_TYPE", KEY_TYPE_NAVI_STOP)
                 addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
             }

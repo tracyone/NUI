@@ -1,38 +1,22 @@
 package com.nui.launcher.map
 
 import android.content.Context
-import android.content.Intent
-import android.graphics.drawable.Drawable
+import android.util.Log
 
 /**
  * 构建可选的悬浮地图数据源列表：
  * 1. 内置 OSM 地图（无 Key，开箱即用）
- * 2. 已安装的常见地图应用（高德/百度/腾讯/Google，含车机版）
+ * 2. 动态发现设备上已安装的地图应用（不写死包名）：
+ *    - 高德车机版协议兼容包（悬浮广播浮窗模式）
+ *    - 其它地图应用（入口卡模式）
  *
  * 仅返回设备上实际存在的数据源。
  */
 object MapSources {
+    private const val TAG = "NUI.MapSources"
     const val EMBEDDED_OSM_ID = "builtin_osm"
 
-    /**
-     * 支持广播悬浮窗的地图应用：包名 -> (显示浮窗 action, 关闭浮窗 action)。
-     * 坐标通过广播 extras 传入：x/y 为左上角，w/h 为右下角（非宽高）。
-     */
-    private val FLOAT_BROADCAST = mapOf(
-        "com.autonavi.amapauto" to ("com.autonavi.plus.showmap" to "com.autonavi.plus.closemap"),
-    )
-
-    /** 常见地图应用包名 → 缺省显示名（设备实际安装时再读取真实 label） */
-    private val KNOWN = listOf(
-        "com.autonavi.amapauto" to "高德地图（车机版）",
-        "com.autonavi.minimap" to "高德地图",
-        "com.baidu.BaiduMap" to "百度地图",
-        "com.tencent.map" to "腾讯地图",
-        "com.google.android.apps.maps" to "Google 地图",
-    )
-
     fun build(context: Context): List<MapSource> {
-        val pm = context.packageManager
         val result = mutableListOf<MapSource>()
 
         // 内置 OSM
@@ -42,26 +26,32 @@ object MapSources {
             type = MapSource.Type.EMBEDDED_OSM,
         )
 
-        // 已安装地图应用
-        for ((pkg, fallbackLabel) in KNOWN) {
-            val launch = pm.getLaunchIntentForPackage(pkg) ?: continue
-            val label = runCatching {
-                pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
-            }.getOrDefault(fallbackLabel)
-            val icon: Drawable? = runCatching { pm.getApplicationIcon(pkg) }.getOrNull()
-            val floatActions = FLOAT_BROADCAST[pkg]
-            result += MapSource(
-                id = pkg,
-                label = label,
-                type = if (floatActions != null) MapSource.Type.EXTERNAL_FLOAT
-                    else MapSource.Type.EXTERNAL,
-                packageName = pkg,
-                launchIntent = launch.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) },
-                icon = icon,
-                floatShowAction = floatActions?.first,
-                floatCloseAction = floatActions?.second,
-            )
+        // 已安装地图应用（动态发现，改包名/车机版/手机版都在内）
+        for (pkg in MapApps.discoverPackages(context)) {
+            val source = sourceFor(context, pkg)
+            if (source.launchIntent == null) {
+                Log.w(TAG, "地图候选无启动入口（仍保留绑定）: $pkg (${source.label},${source.type})")
+            }
+            result += source
         }
+        Log.i(TAG, "地图候选: " + result.joinToString { "${it.packageName ?: it.id}(${it.label},${it.type})" })
         return result
+    }
+
+    /** 把任意已安装包名转换成地图数据源；即使没有可启动入口也保留，保证能绑定广播浮窗。 */
+    fun sourceFor(context: Context, pkg: String): MapSource {
+        val label = MapApps.label(context, pkg) ?: pkg
+        val launch = MapApps.resolveLaunchIntent(context, pkg)
+        val isAmap = MapApps.isAmapCompatible(context, pkg)
+        return MapSource(
+            id = pkg,
+            label = label,
+            type = if (isAmap) MapSource.Type.EXTERNAL_FLOAT else MapSource.Type.EXTERNAL,
+            packageName = pkg,
+            launchIntent = launch,
+            icon = MapApps.icon(context, pkg),
+            floatShowAction = if (isAmap) MapApps.ACTION_AMAP_FLOAT_SHOW else null,
+            floatCloseAction = if (isAmap) MapApps.ACTION_AMAP_FLOAT_CLOSE else null,
+        )
     }
 }

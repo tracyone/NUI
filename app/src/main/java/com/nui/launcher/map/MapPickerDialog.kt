@@ -18,7 +18,14 @@ object MapPickerDialog {
         onPick: (MapSource) -> Unit,
         onDismiss: () -> Unit = {},
     ) {
-        val labels = sources.map { it.label }.toTypedArray()
+        // 同装原版与改包版高德时 label 可能相同，用包名/ID 区分，避免用户无法分辨
+        val counts = sources.groupingBy { it.label }.eachCount()
+        val labels = sources.map { src ->
+            if ((counts[src.label] ?: 0) > 1) {
+                val suffix = src.packageName ?: src.id
+                "${src.label} ($suffix)"
+            } else src.label
+        }.toTypedArray()
         val checked = sources.indexOfFirst { it.id == currentId }.coerceAtLeast(0)
         val dialog = AlertDialog.Builder(context)
             .setTitle("选择悬浮地图")

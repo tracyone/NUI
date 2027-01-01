@@ -50,9 +50,8 @@ object VoiceAppAliases {
         "优酷" to listOf("com.youku.phone"),
         "芒果tv" to listOf("com.hunantv.imgo.activity"),
         // ---- 地图 / 出行 ----
-        "高德地图" to listOf("com.autonavi.amapauto", "com.autonavi.minimap"),
-        "高德" to listOf("com.autonavi.amapauto", "com.autonavi.minimap"),
-        "百度地图" to listOf("com.baidu.BaiduMap", "com.baidu.naviauto"),
+        // 地图应用不写死包名：由 VoiceAppLauncher 通过 MapSources/协议能力动态解析，
+        // 保证用户绑定的改包高德、车机版或手机版都能被“打开高德地图”命中。
         // ---- 系统 ----
         "设置" to listOf("com.android.settings"),
         "系统设置" to listOf("com.android.settings"),
