@@ -185,19 +185,44 @@ object MapApps {
     private fun looksLikeMapApp(label: String, pkg: String): Boolean {
         val l = label.lowercase()
         val p = pkg.lowercase()
+
+        // 系统导航栏/系统 UI 的标签常包含 “Navigation Bar”/“导航栏”，不能当地图候选。
+        if (isSystemShellOrNavigationBar(l, p)) return false
+
         if (l.contains("高德") || l.contains("百度地图") || l.contains("腾讯地图") ||
-            l.contains("谷歌地图") || l.contains("华为地图") || l.contains("petal maps")) {
+            l.contains("谷歌地图") || l.contains("华为地图") || l.contains("petal maps") ||
+            l.contains("凯立德") || l.contains("导航犬")) {
             return true
         }
-        if (l.contains("地图") || l.contains("导航") || l.contains("map") ||
-            l.contains("navi") || l.contains("navigation") || l.contains("amap")) {
+        if (l.contains("地图")) return true
+        if (l.contains("导航") &&
+            !l.contains("导航栏") && !l.contains("系统导航") && !l.contains("虚拟导航")) {
             return true
         }
+        if (MAP_LABEL_WORD.containsMatchIn(l)) return true
         if (p.contains("autonavi") || p.contains("amap") || p.contains("baidumap") ||
-            p.contains("tencent.map") || p.contains("google.android.apps.maps")) {
+            p.contains("tencent.map") || p.contains("google.android.apps.maps") ||
+            p.contains("here.app.maps") || p.contains("mapbox") || p.contains("tomtom") ||
+            p.contains("waze") || p.contains("sygic")) {
             return true
         }
-        return p.split('.').any { it == "map" || it == "maps" || it == "nav" || it == "navi" || it == "navigation" }
+        return p.split('.').any {
+            it == "map" || it == "maps" || it == "navi" || it == "navigation"
+        }
+    }
+
+    private val MAP_LABEL_WORD = Regex(
+        "(?i)(?<![a-z])(map|maps|navi|navigation|amap|autonavi|waze|sygic|tomtom)(?![a-z])"
+    )
+
+    private fun isSystemShellOrNavigationBar(label: String, pkg: String): Boolean {
+        if (pkg == "android" || pkg.startsWith("com.android.internal") ||
+            pkg.startsWith("com.android.systemui") || pkg.startsWith("com.android.server")) {
+            return true
+        }
+        return label.contains("navigation bar") || label.contains("gestural navigation") ||
+            label.contains("button navigation") || label.contains("导航栏") ||
+            label.contains("系统导航") || label.contains("虚拟按键")
     }
 
     fun family(context: Context, pkg: String): Family = when {
